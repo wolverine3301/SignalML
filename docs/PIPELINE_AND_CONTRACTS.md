@@ -213,7 +213,7 @@ config snapshot + git hash + dataset name. Contract with the rest of the system 
 | | |
 |---|---|
 | `voice new` | samples timbre space → renders validation phrases → similarity guard → writes voice profile (§5) |
-| `sing` | inputs: `score.json` + voice name (+ optional backing track) → phoneme timing (variance) → mel (acoustic, conditioned on profile embedding) → vocoder → `out/<song>_<voice>.wav`; `--mix` overlays backing track |
+| `sing` | inputs: `score.json` + voice name or directory (+ optional `--backing` WAV) → phoneme timing (variance) → mel (acoustic, conditioned on profile embedding) → vocoder → `out/<song>_<voice>.wav` (mono, active profile's rate). The model call is a `SynthBackend` (`synth/backend.py`; only the placeholder `stub` exists until P7 trains a checkpoint); the mix (`synth/mixdown.py`) is applied after the render cache, so balance changes never re-render |
 
 ## 4. Score JSON (`score.json`) **[WA-Q3]**
 
@@ -283,7 +283,8 @@ DATA_ROOT/renders/<key[:16]>/
 
 - **Cache key inputs:** `segment_hash`, `voice`, `embedding_sha256`,
   `checkpoint_sha256`, **`audio_profile`** (Q11 — a `dev` render must never answer a
-  `prod` request), `seed`, `config_sha256`, and `variance_sha256`. Anything that changes
+  `prod` request), `seed`, `config_sha256`, `backend` (`SynthBackend.backend_id`; keeps
+  stub audio from answering for a real render — key version 2) and `variance_sha256`. Anything that changes
   the audio must be in the key, or stale audio is served silently; adding a field means
   bumping `RENDER_KEY_VERSION`.
 - **Existence is the cache.** The directory is named by a key *prefix* for readability;

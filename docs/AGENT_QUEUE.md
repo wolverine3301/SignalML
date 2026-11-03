@@ -67,6 +67,7 @@ Newest last. One line each: what it is, whether it's critical path, and the verd
 | `emotion-corpora-survey` | C (D10) | EARS + CREMA-D adapters, emotion contract, labeller calibration, 4,847 lines | Low urgency, and deliberately **left out of `main`** on rig day 2026-09-20. Rebase onto `main` when it is wanted |
 | `dereverb-preprocess` | data quality (asked for in an interactive session, 2026-10-09) | **NEW OPTIONAL STAGE S4b + NEW OPTIONAL RECIPE FIELD `dereverb` (default off; manifest schema unchanged).** `signalml dereverb`: BS-RoFormer de-reverb of separated vocals (model code vendored in `third_party/msst_roformer`, `restore` extra), per-phrase keep/revert verdicts, dataset composes original + de-reverbed per phrase, and the HNR gate reads the audio actually used. `scripts/dereverb_eval.py` measures whether it's worth it | Stacked on `phrase-quality-gate` (it builds on that branch's quality gate). Verdict: run it before the v5 build? The eval numbers are in the private notes |
 | `public-singing-datasets` (from `multitrack-import`) | A (data) | 2026-10-09 one-off: public singing sets downloaded + adapters — `import-ravdess`, `import-vocadito`, `import-m4singer`, `import-gtsinger --language/--genders M` (native-phone fallback), shared `ingest/acapella.py`, draft `dataset.full_v5.yaml`; survey in `notes/candidate_corpora.md` | Go-ahead for the live-manifest imports (commands in the private run notes); language call on the non-English sets; gated sets need Logan's own request |
+| `a4-synth-cli-stub` | A (A4) | **`RENDER_KEY_VERSION` 1 -> 2 (new `RenderInputs.backend` field); score and voice-profile schema versions unchanged.** `signalml sing SCORE --voice V [--backing WAV]` -> mixed mono WAV at the profile rate. Model call behind `synth.backend.SynthBackend` (+ deterministic seeded `StubBackend`, registered in `BACKENDS`); `synth.mixdown` (pyloudnorm LUFS balance, length policy, peak ceiling); segment cache via `RenderInputs`. 32 offline tests in `tests/test_synth.py` | Verdict on the plumbing; then drop the first checkpoint in as a second backend. Follow-up for A1: `studio plan` does not pass `backend` yet, so it reports `sing`-made renders as dirty (overcharges, never serves stale audio) |
 
 **Merged to `main` 2026-09-20** (rig day — Logan's call to land everything but the
 emotion branch): `rig-prep` (P7.3 `signalml train` wrapper, preflight, run records,
@@ -108,13 +109,18 @@ must agree, including slur/stress representation.
 don't map cleanly, write the memo. **Logan decides the unmappable cases.**
 **Done when:** every phone in the corpus maps or appears on a short exceptions list.
 
-### A4. P8 plumbing — synth CLI + mixdown
+### A4. P8 plumbing — synth CLI + mixdown ✅ BUILT 2026-11-03 (branch `a4-synth-cli-stub`, awaiting review)
 
 Delegable per `DECISION_POINTS.md`, nominally "once P7 emits any checkpoint" — but the CLI,
 the mixdown path and the golden-path test can be built against a **stub checkpoint** now,
 so that P7's first real checkpoint meets finished plumbing.
 **Done when:** one command turns (score.json, voice, backing track) into a mixed WAV, with
 the model call behind an injectable backend.
+
+**Built:** `signalml sing` (`synth/sing.py`), `synth/backend.py`, `synth/mixdown.py`. **What
+is left for P8 proper:** a real `SynthBackend` (variance -> acoustic -> vocoder) registered in
+`BACKENDS` once P7 emits a checkpoint; `voice new` / `voice reproject`; honouring an
+edited `variance_sha256` in the render path (the key field exists, `sing` does not use it).
 
 ### A5. S5b "transcribe" stage skeleton (D1) ✅ DONE 2026-09-22
 

@@ -41,7 +41,8 @@ RENDER_RECORD_FORMAT = "signalml-render/0.1"
 VARIANCE_FORMAT = "signalml-variance/0.1"
 
 # Bump when the cache-key payload changes shape; invalidates every cached render.
-RENDER_KEY_VERSION = 1
+# 2: added ``backend`` (P8 plumbing) — stub and real renders must never share a key.
+RENDER_KEY_VERSION = 2
 
 # Cached renders live in DATA_ROOT/renders/<key prefix>/.
 RENDERS_DIRNAME = "renders"
@@ -119,6 +120,11 @@ class RenderInputs(BaseModel):
     audio_profile: str  # "dev" / "prod" (Q11) — profiles never mix
     seed: int
     config_sha256: str
+    # Which synth backend + version produced the audio (``SynthBackend.backend_id``).
+    # Separate from ``checkpoint_sha256`` because the stub has no checkpoint: without
+    # this, stub audio would be served for a real request of the same voice.
+    # None = unspecified (the Studio's cost bar, which does not know the backend yet).
+    backend: str | None = None
     # None = the variance models predict it (deterministic given the fields above).
     # Set = a hand-edited or imported track overrides the prediction.
     variance_sha256: str | None = None
@@ -134,6 +140,7 @@ class RenderInputs(BaseModel):
                 "profile": self.audio_profile,
                 "seed": self.seed,
                 "config": self.config_sha256,
+                "backend": self.backend,
                 "variance": self.variance_sha256,
             }
         )

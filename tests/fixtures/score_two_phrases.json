@@ -1,0 +1,73 @@
+{
+  "format": "signalml-score/0.2",
+  "bpm": 120.0,
+  "key": "G:major",
+  "language": "en",
+  "phone_set": "mfa_ipa/en_v1",
+  "notes": [
+    {
+      "id": "n0001",
+      "start": 0.0,
+      "end": 0.5,
+      "midi": 67,
+      "syllable": "shin",
+      "phonemes": [
+        "ʃ",
+        "aj"
+      ],
+      "stress": 1,
+      "slur": false
+    },
+    {
+      "id": "n0002",
+      "start": 0.5,
+      "end": 1.0,
+      "midi": 69,
+      "syllable": "ing",
+      "phonemes": [
+        "n",
+        "ɪ",
+        "ŋ"
+      ],
+      "stress": 0,
+      "slur": false
+    },
+    {
+      "id": "n0003",
+      "start": 1.0,
+      "end": 1.6,
+      "midi": 71,
+      "syllable": "ing",
+      "phonemes": [],
+      "stress": 0,
+      "slur": true
+    },
+    {
+      "id": "n0004",
+      "start": 2.4,
+      "end": 2.9,
+      "midi": 67,
+      "syllable": "shin",
+      "phonemes": [
+        "ʃ",
+        "aj"
+      ],
+      "stress": 1,
+      "slur": false
+    },
+    {
+      "id": "n0005",
+      "start": 2.9,
+      "end": 3.4,
+      "midi": 64,
+      "syllable": "ing",
+      "phonemes": [
+        "n",
+        "ɪ",
+        "ŋ"
+      ],
+      "stress": 0,
+      "slur": false
+    }
+  ]
+}

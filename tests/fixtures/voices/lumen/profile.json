@@ -1,0 +1,12 @@
+{
+  "name": "lumen",
+  "created": "2026-01-01T00:00:00Z",
+  "embedding_dim": 16,
+  "checkpoint": "ckptfixture0000000000000000000000000000000000000000000000000000",
+  "sampler": "gaussian_v1",
+  "similarity_guard": {
+    "max_cos_train": 0.5,
+    "verifier": "ecapa"
+  },
+  "notes": "test fixture, invented voice"
+}

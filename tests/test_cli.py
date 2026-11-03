@@ -6,11 +6,11 @@ from signalml.cli import STAGES, main
 
 
 def test_stub_stage_reports_migration_phase(capsys):
-    rc = main(["sing"])
+    rc = main(["render"])
     assert rc == 2
     out = capsys.readouterr().out
     assert "not implemented" in out
-    assert "P8" in out
+    assert "P9" in out
 
 
 def test_train_dry_run_blocks_on_an_unbuilt_dataset(tmp_path, capsys):

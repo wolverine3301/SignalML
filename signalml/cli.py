@@ -24,12 +24,12 @@ STAGES: dict[str, tuple[str, str]] = {
     "dataset": ("P7", "build binarized training datasets from the manifest"),
     "train": ("P7", "train acoustic/variance/vocoder models"),
     "voice": ("P7", "voice bank: sample/validate/persist voice profiles"),
-    "sing": ("P8", "score.json + voice profile -> vocal WAV (+ mixdown)"),
+    "sing": ("P8", "score.json + voice profile (+ backing WAV) -> mixed mono WAV"),
     "render": ("P9", "render MIDI backing tracks (symbolic-first instrumental)"),
 }
 
 _IMPLEMENTED = {"manifest", "acquire", "harvest", "separate", "clean", "features", "align",
-                "score", "dataset", "train", "transcribe", "lyrics"}
+                "score", "dataset", "train", "transcribe", "lyrics", "sing"}
 
 
 def _cmd_manifest_scan(args: argparse.Namespace) -> int:
@@ -1263,6 +1263,46 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if has_failures(checks) else 0
 
 
+def _cmd_sing(args: argparse.Namespace) -> int:
+    from .synth.backend import make_backend
+    from .synth.mixdown import MixConfig
+    from .synth.sing import SingError, sing
+
+    try:
+        backend = make_backend(args.backend)
+        result = sing(
+            args.score,
+            args.voice,
+            backend=backend,
+            backing_path=args.backing,
+            out_path=args.out,
+            data_root=args.data_root,
+            profile_name=args.profile,
+            seed=args.seed,
+            min_rest_sec=args.min_rest,
+            mix=MixConfig(
+                vocal_lufs=args.vocal_lufs,
+                backing_offset_db=args.backing_offset_db,
+                length=args.length,
+            ),
+            force=args.force,
+        )
+    except (SingError, KeyError, ValueError, OSError) as exc:
+        print(f"sing: {exc}", file=sys.stderr)
+        return 1
+
+    if result.is_stub:
+        print(f"WARNING: the {result.backend_id} backend is a placeholder - this audio is test "
+              f"tones, not singing. A real checkpoint plugs in via synth.backend.BACKENDS.",
+              file=sys.stderr)
+    for note in result.mix.notes:
+        print(f"note: {note}", file=sys.stderr)
+    print(f"sing: {len(result.segments)} segment(s), {result.n_cached} cached; "
+          f"{result.duration_sec:.2f}s mono @ {result.sample_rate} Hz "
+          f"[profile {result.audio_profile}, seed {result.seed}] -> {result.out_path}")
+    return 0
+
+
 def _add_stub(subparsers: argparse._SubParsersAction, name: str) -> None:
     phase, desc = STAGES[name]
     p = subparsers.add_parser(name, help=f"[{phase}] {desc}")
@@ -1277,6 +1317,8 @@ def _stub(name: str, phase: str, desc: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     from .score.segment import DEFAULT_MIN_REST_SEC
+    from .synth.backend import BACKENDS
+    from .synth.mixdown import DEFAULT_BACKING_OFFSET_DB, DEFAULT_VOCAL_LUFS
 
     # IPA phones must survive Windows' legacy cp1252 console (score/phoneset output)
     for stream in (sys.stdout, sys.stderr):
@@ -2021,6 +2063,50 @@ def main(argv: list[str] | None = None) -> int:
     doctor_p.add_argument("--check-mfa", action="store_true",
                           help="also probe the conda 'aligner' env (slow; alignment only)")
     doctor_p.set_defaults(func=_cmd_doctor)
+
+    # sing — S8 (P8 plumbing; the model call sits behind --backend)
+    sing_p = subparsers.add_parser(
+        "sing",
+        help="[P8] score.json + voice (+ backing WAV) -> mixed mono WAV",
+        description="Render a score with a voice and write one mono WAV at the active audio "
+                    "profile's sample rate. Phrases are rendered one by one and cached, so a "
+                    "re-run (or an edited score) only re-renders what changed. With --backing "
+                    "the vocal is mixed over that track; without it the output is the "
+                    "loudness-normalised vocal alone. Only the 'stub' backend exists until "
+                    "the first checkpoint is trained: it renders deterministic placeholder "
+                    "tones, not singing.",
+    )
+    sing_p.add_argument("score", help="score.json to render (signalml-score/0.2)")
+    sing_p.add_argument("--voice", required=True,
+                        help="voice name in DATA_ROOT/voices, or a path to a voice directory")
+    sing_p.add_argument("--backing", default=None,
+                        help="backing-track WAV to mix under the vocal (any rate/channels: "
+                             "resampled to the profile and folded to mono)")
+    sing_p.add_argument("--out", default=None,
+                        help="output WAV (default: DATA_ROOT/out/<song>_<voice>.wav)")
+    sing_p.add_argument("--backend", default="stub", choices=sorted(BACKENDS),
+                        help="synthesis backend (default: stub)")
+    sing_p.add_argument("--seed", type=int, default=0,
+                        help="render seed; part of the cache key (default 0)")
+    sing_p.add_argument("--profile", default=None,
+                        help="audio profile (default: $SIGNALML_AUDIO_PROFILE or YAML)")
+    sing_p.add_argument("--min-rest", type=float, default=DEFAULT_MIN_REST_SEC,
+                        help="phrase-split rest threshold in seconds (default "
+                             f"{DEFAULT_MIN_REST_SEC})")
+    sing_p.add_argument("--vocal-lufs", type=float, default=DEFAULT_VOCAL_LUFS,
+                        help=f"integrated loudness of the vocal in the mix (default "
+                             f"{DEFAULT_VOCAL_LUFS} LUFS)")
+    sing_p.add_argument("--backing-offset-db", type=float, default=DEFAULT_BACKING_OFFSET_DB,
+                        help="how far below the vocal the backing sits (default "
+                             f"{DEFAULT_BACKING_OFFSET_DB} dB)")
+    sing_p.add_argument("--length", choices=["longest", "vocal", "backing"], default="longest",
+                        help="mix length when vocal and backing differ: keep the longest "
+                             "(default), or fit to the vocal / the backing")
+    sing_p.add_argument("--force", action="store_true",
+                        help="re-render every phrase, ignoring the cache")
+    sing_p.add_argument("--data-root", default=None,
+                        help="data root (default: $SIGNALML_DATA_ROOT or ./data)")
+    sing_p.set_defaults(func=_cmd_sing)
 
     for name in sorted(STAGES):
         if name not in _IMPLEMENTED:
