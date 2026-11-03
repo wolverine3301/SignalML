@@ -67,6 +67,7 @@ Newest last. One line each: what it is, whether it's critical path, and the verd
 | `emotion-corpora-survey` | C (D10) | EARS + CREMA-D adapters, emotion contract, labeller calibration, 4,847 lines | Low urgency, and deliberately **left out of `main`** on rig day 2026-09-20. Rebase onto `main` when it is wanted |
 | `dereverb-preprocess` | data quality (asked for in an interactive session, 2026-10-09) | **NEW OPTIONAL STAGE S4b + NEW OPTIONAL RECIPE FIELD `dereverb` (default off; manifest schema unchanged).** `signalml dereverb`: BS-RoFormer de-reverb of separated vocals (model code vendored in `third_party/msst_roformer`, `restore` extra), per-phrase keep/revert verdicts, dataset composes original + de-reverbed per phrase, and the HNR gate reads the audio actually used. `scripts/dereverb_eval.py` measures whether it's worth it | Stacked on `phrase-quality-gate` (it builds on that branch's quality gate). Verdict: run it before the v5 build? The eval numbers are in the private notes |
 | `public-singing-datasets` (from `multitrack-import`) | A (data) | 2026-10-09 one-off: public singing sets downloaded + adapters — `import-ravdess`, `import-vocadito`, `import-m4singer`, `import-gtsinger --language/--genders M` (native-phone fallback), shared `ingest/acapella.py`, draft `dataset.full_v5.yaml`; survey in `notes/candidate_corpora.md` | Go-ahead for the live-manifest imports (commands in the private run notes); language call on the non-English sets; gated sets need Logan's own request |
+| `a2-mel-contract` | A (A2, D5) | **STAGE CONTRACT CHANGE: `dataset build` now RAISES `ProfileMismatchError` (nothing written) when any otherwise-eligible song was cleaned under another or an unrecorded profile — it used to skip that song quietly. `configs/audio.yaml` VALUES UNCHANGED; NO EXISTING SCHEMA VERSION BUMPED (new: `audio_contract.json`, `signalml-audio-contract/0.1`; additive fields in `analysis.json` clean/features blocks and the features NPZ).** Validators in `signalml/config.py`, wired into clean / features / dataset / train preflight; wav headers are checked, not just the profile name; last literal rates (`review/identity.py`, `scripts/separator_bakeoff.py`) routed through the config; 22 tests in `tests/test_profile_contract.py` incl. dev-into-prod | Verdict on raising vs. skipping. **Legacy:** songs cleaned before this already carry a profile name and keep working (the new `audio_contract` is checked only when present; the wav header always is); a song with no recorded profile at all is now refused, not skipped; datasets built before this have no `audio_contract.json` and still pass train preflight on the old any-profile check |
 
 **Merged to `main` 2026-09-20** (rig day — Logan's call to land everything but the
 emotion branch): `rig-prep` (P7.3 `signalml train` wrapper, preflight, run records,
@@ -99,6 +100,10 @@ no error. CLAUDE.md already names hardcoded 22050s as a known bug class.
 mismatch, artifacts recording their profile, a test that catches a deliberately mismatched
 profile.
 **Done when:** a wrong-profile artifact cannot reach a dataset without an explicit error.
+**Status: ✅ built on `a2-mel-contract` (awaiting review, see Review queue).** Not covered
+because the code does not exist yet: S8 render output and voice profiles don't record a
+profile beyond `RenderInputs.audio_profile`; checkpoints are covered only through the
+train run record (`audio_profile`) and the dataset's `audio_contract.json`.
 
 ### A3. D3 — phone-set reconciliation (MFA IPA ↔ trainer dictionary)
 

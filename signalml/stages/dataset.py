@@ -35,7 +35,13 @@ import soundfile as sf
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
-from ..config import CONFIGS_DIR, active_profile
+from ..config import (
+    CONFIGS_DIR,
+    ProfileMismatchError,
+    active_profile,
+    require_profile,
+    require_sample_rate,
+)
 from ..manifest import Manifest, ManifestRecord
 from .common import song_dir
 from .dereverb import OUT_NAME as DEREVERB_WAV
@@ -286,6 +292,11 @@ class BuildSummary:
     dereverb_songs: int = 0      # songs composed from de-reverbed phrases
     dereverb_phrases: int = 0    # phrases taken from the de-reverbed audio
     dereverb_missing: int = 0    # in scope but no current verdicts: original audio used
+    # id -> why its clean audio is not at the recipe's profile. _select still *skips*
+    # these (ship planning shares _select), but build() refuses to produce a dataset
+    # while any exist: a wrong-profile song must never be silently left out of, or
+    # worse mixed into, a dataset (D5)
+    profile_mismatches: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -438,14 +449,31 @@ def _sanitize(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "unknown"
 
 
-def _profile_of(sdir: Path) -> str | None:
+def _clean_record(sdir: Path) -> dict | None:
+    """The ``clean`` block of a song's analysis.json (profile name + recorded numbers)."""
     analysis = sdir / "analysis.json"
     if not analysis.exists():
         return None
     try:
-        return json.loads(analysis.read_text(encoding="utf-8"))["clean"]["profile"]
+        block = json.loads(analysis.read_text(encoding="utf-8"))["clean"]
     except (KeyError, json.JSONDecodeError, OSError):
         return None
+    return block if isinstance(block, dict) else None
+
+
+def _clean_profile_problem(sdir: Path, recipe_profile: str) -> str | None:
+    """Why this song's clean audio cannot go into a ``recipe_profile`` dataset, or None."""
+    block = _clean_record(sdir)
+    try:
+        require_profile(
+            (block or {}).get("profile"), active_profile(recipe_profile),
+            artifact=sdir / "analysis.json",
+            recorded_contract=(block or {}).get("audio_contract"),
+            fix=f"re-run: signalml clean --profile {recipe_profile} --force; "
+                f"phones.json stays valid — timings are in seconds")
+    except ProfileMismatchError as exc:
+        return str(exc)
+    return None
 
 
 # main-alignment ``mode`` that stands in for a missing variant of the same kind
@@ -546,11 +574,10 @@ def _select(manifest: Manifest, recipe: DatasetRecipe, summary: BuildSummary,
                 or agree < f.min_lyrics_agreement):
             reason = f"lyrics agreement {agree} < {f.min_lyrics_agreement}"
         else:
-            profile = _profile_of(song_dir(data_root, rec.id))
-            if profile != recipe.profile:
-                reason = (f"clean profile {profile!r} != recipe {recipe.profile!r} "
-                          f"(re-run: signalml clean --profile {recipe.profile} --force, "
-                          f"phones.json stays valid — timings are in seconds)")
+            problem = _clean_profile_problem(song_dir(data_root, rec.id), recipe.profile)
+            if problem:
+                reason = f"clean profile mismatch: {problem}"
+                summary.profile_mismatches[rec.id] = problem
         if reason:
             summary.skipped[rec.id] = reason
         else:
@@ -610,6 +637,11 @@ def _cut_all(
             phones = [p for p in phones if not any(
                 bs <= (p["start"] + p["end"]) / 2 < be for bs, be in blocked)]
         info = sf.info(str(sdir / "clean" / "vocals.wav"))
+        # the header is the ground truth: analysis.json can say "prod" over 22.05 kHz audio
+        require_sample_rate(
+            info.samplerate, active_profile(recipe.profile),
+            artifact=sdir / "clean" / "vocals.wav",
+            fix=f"re-run: signalml clean --profile {recipe.profile} --force")
         clips, dropped = segment_phones(
             phones, recipe.segmentation,
             audio_len_sec=info.frames / info.samplerate, blocked=blocked)
@@ -666,6 +698,15 @@ def _drop_thin_singers(
     return kept
 
 
+def _profile_refusal(recipe: DatasetRecipe, bad: dict[str, str]) -> str:
+    shown = sorted(bad.items())[:5]
+    more = f"\n  ... and {len(bad) - len(shown)} more" if len(bad) > len(shown) else ""
+    return (f"dataset {recipe.name!r} is a {recipe.profile!r}-profile build but "
+            f"{len(bad)} otherwise-eligible song(s) were cleaned under a different or "
+            f"unrecorded profile; profiles never mix within a dataset (D5). Nothing "
+            f"was written.\n" + "\n".join(f"  {rid}: {why}" for rid, why in shown) + more)
+
+
 def build(
     data_root: str | Path,
     *,
@@ -695,6 +736,8 @@ def build(
 
     manifest = Manifest.for_data_root(data_root)
     selected = _select(manifest, recipe, summary, data_root)
+    if summary.profile_mismatches:
+        raise ProfileMismatchError(_profile_refusal(recipe, summary.profile_mismatches))
     if not selected:
         return summary
 
@@ -717,9 +760,11 @@ def build(
     corpora: set[str] = set()
     align_scores: list[float] = []
 
+    profile = active_profile(recipe.profile)
     for rec in selected:
         sdir = song_dir(data_root, rec.id)
         audio, sr = sf.read(str(sdir / "clean" / "vocals.wav"), dtype="float32")
+        require_sample_rate(sr, profile, artifact=sdir / "clean" / "vocals.wav")
         if recipe.dereverb.enabled and rec.meta.source_quality in recipe.dereverb.scope:
             suffix = (_variant_suffix(data_root, rec.id, recipe.alignment_variant) or ""
                       if recipe.alignment_variant else "")
@@ -727,7 +772,11 @@ def build(
             if verdicts is None:
                 summary.dereverb_missing += 1
             elif any(v["keep"] for v in verdicts):
-                derev, _ = sf.read(str(sdir / "clean" / DEREVERB_WAV), dtype="float32")
+                derev, derev_sr = sf.read(str(sdir / "clean" / DEREVERB_WAV),
+                                          dtype="float32")
+                require_sample_rate(
+                    derev_sr, profile, artifact=sdir / "clean" / DEREVERB_WAV,
+                    fix="re-run: signalml dereverb --force")
                 audio = compose_dereverb(audio, derev, sr, verdicts)
                 summary.dereverb_songs += 1
                 summary.dereverb_phrases += sum(v["keep"] for v in verdicts)
@@ -779,7 +828,25 @@ def build(
                           phones_used)
     _write_card(out_dir, recipe, summary, per_speaker_stats, spk_ids, licenses,
                 corpora, align_scores)
+    write_audio_contract(out_dir, active_profile(recipe.profile))
     return summary
+
+
+AUDIO_CONTRACT_NAME = "audio_contract.json"
+AUDIO_CONTRACT_SCHEMA = "signalml-audio-contract/0.1"
+
+
+def write_audio_contract(out_dir: Path, profile) -> Path:
+    """Record which profile (and which numbers) this dataset was built under.
+
+    ``train`` reads it back: the generated trainer config alone cannot say *which*
+    profile it meant, only that its numbers happen to match one.
+    """
+    path = out_dir / AUDIO_CONTRACT_NAME
+    path.write_text(json.dumps(
+        {"schema": AUDIO_CONTRACT_SCHEMA, **profile.contract()},
+        indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def _write_dictionary(out_dir: Path, phones_used: set[str], language: str) -> None:

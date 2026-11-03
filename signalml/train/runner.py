@@ -37,7 +37,14 @@ from typing import Callable, Literal
 import yaml
 from pydantic import BaseModel
 
-from ..config import CONFIGS_DIR, load_audio_profiles
+from ..config import (
+    CONFIGS_DIR,
+    ProfileMismatchError,
+    active_profile,
+    contract_mismatches,
+    load_audio_profiles,
+    require_trainer_contract,
+)
 from ..manifest import sha256_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -250,7 +257,7 @@ def preflight(plan: TrainPlan, cfg: TrainConfig | None = None) -> list[str]:
                 f"preview only, nothing rendered with them ships) or set "
                 f"trainer_opts.val_with_vocoder: false in the recipe.")
 
-    problems += _profile_problems(generated)
+    problems += _profile_problems(generated, plan.dataset_dir)
 
     free_gb = _free_gb(plan.cwd)
     if free_gb is not None and free_gb < cfg.min_free_gb:
@@ -260,12 +267,48 @@ def preflight(plan: TrainPlan, cfg: TrainConfig | None = None) -> list[str]:
     return problems
 
 
-def _profile_problems(generated: dict) -> list[str]:
-    """Refuse a config whose audio contract matches no profile in audio.yaml (D5).
+def read_audio_contract(dataset_dir: Path) -> dict | None:
+    """The profile record ``dataset build`` wrote next to the dataset (None = legacy)."""
+    path = Path(dataset_dir) / "audio_contract.json"
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _profile_problems(generated: dict, dataset_dir: Path | None = None) -> list[str]:
+    """Refuse a dataset whose audio contract is not exactly the profile it was built under (D5).
 
     The dataset was binarized under these numbers; training under different ones
     corrupts silently. Cheap to check, invisible when it goes wrong.
+
+    A dataset built by this code records its profile in ``audio_contract.json``; the
+    trainer config must then match *that* profile's numbers in ``audio.yaml`` as they
+    are now. A legacy dataset without the record can only be held to "matches some
+    profile".
     """
+    record = read_audio_contract(dataset_dir) if dataset_dir is not None else None
+    if record is not None:
+        name = record.get("profile")
+        try:
+            prof = active_profile(name)
+        except KeyError:
+            return [f"the dataset was built under audio profile {name!r}, which is not "
+                    f"in configs/audio.yaml — rebuild it under a profile that is"]
+        try:
+            diffs = contract_mismatches(record, prof)
+            if diffs:
+                raise ProfileMismatchError(
+                    f"dataset audio_contract.json says profile {prof.name!r} but "
+                    f"configs/audio.yaml now disagrees: {'; '.join(diffs)} — the "
+                    f"profile was edited after the dataset was built; rebuild it")
+            require_trainer_contract(generated, prof, artifact=dataset_dir)
+        except ProfileMismatchError as exc:
+            return [str(exc)]
+        return []
     keys = ("audio_sample_rate", "audio_num_mel_bins", "hop_size", "fft_size",
             "win_size")
     if not all(k in generated for k in keys):
@@ -337,6 +380,7 @@ def write_run_record(plan: TrainPlan, *, probe: bool = True) -> Path:
         "dataset_dir": str(plan.dataset_dir),
         "binary_dir": str(plan.binary_dir),
         "checkpoints_dir": str(plan.ckpt_dir),
+        "audio_profile": (read_audio_contract(plan.dataset_dir) or {}).get("profile"),
         "audio": {k: generated.get(k) for k in
                   ("audio_sample_rate", "audio_num_mel_bins", "hop_size", "fft_size",
                    "win_size", "fmax", "mel_base")},

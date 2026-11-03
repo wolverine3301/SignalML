@@ -418,13 +418,13 @@ class TestBuild:
         _ready_song(root, make_wav, singer="alice")
         _ready_song(root, make_wav, singer="bob", processing="heavy")
         _ready_song(root, make_wav, singer="cara", score=0.5)
-        _ready_song(root, make_wav, singer="dana", profile="prod")
         summary = build(root, recipe=recipe())
         assert len(summary.songs_used) == 1
         reasons = " | ".join(summary.skipped.values())
         assert "'heavy' excluded" in reasons
         assert "align_score 0.5" in reasons
-        assert "clean profile 'prod'" in reasons and "re-run" in reasons
+        # a wrong-profile song is no longer a quiet skip: build() refuses outright
+        # (tests/test_profile_contract.py)
 
     def test_min_singer_minutes_drops_thin_speakers(self, tmp_path, make_wav):
         """The floor is measured on clip seconds and drops a speaker's songs together."""

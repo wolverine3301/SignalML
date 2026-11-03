@@ -200,6 +200,11 @@ def clean(
                 "clean",
                 {
                     "profile": profile.name,
+                    # the numbers behind the name: only what shapes clean audio (the mel
+                    # params are the features/dataset stages' business, and editing
+                    # them must not invalidate cleaned audio)
+                    "audio_contract": {"sample_rate": profile.sample_rate,
+                                       "mono": profile.mono},
                     "resampled": cfg.resample,
                     "stems": per_stem,
                     "date": _dt.date.today().isoformat(),

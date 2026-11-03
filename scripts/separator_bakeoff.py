@@ -36,8 +36,10 @@ import numpy as np
 import soundfile as sf
 import yaml
 
+from signalml.config import active_profile
+
 VOCAL_WORDS = ("vocalist", "singer", "vocal", "choir", "rapper", "beatbox")
-SR = 44100
+SR = active_profile("prod").sample_rate  # separator stems are prod-rate (44.1 kHz)
 MAX_LAG = 2048
 
 
@@ -136,8 +138,6 @@ def si_sdr(est: np.ndarray, ref: np.ndarray) -> float:
 
 def logmel_l1(est, ref) -> float:
     import librosa
-
-    from signalml.config import active_profile
 
     p = active_profile("prod")
 

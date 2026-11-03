@@ -27,6 +27,7 @@ import numpy as np
 import soundfile as sf
 
 from ..audio.voice import harshness
+from ..config import active_profile
 from ..ingest import multitrack as mt
 from ..manifest import Manifest, _normalize_singer
 from ..stages.common import song_dir, update_analysis
@@ -311,7 +312,9 @@ def snippet_wav(data_root: str | Path, rec_id: str, start: float, dur: float) ->
     return buf.getvalue()
 
 
-FULL_SR = 22050  # full-track listening copy: a 4-minute take is ~10 MB, scrubs instantly
+# full-track listening copy at the dev profile's rate (never a literal rate, Q11): a
+# 4-minute take is ~10 MB, scrubs instantly. Review audio only; it feeds no stage.
+FULL_SR = active_profile("dev").sample_rate
 
 
 def full_track_wav(data_root: str | Path, rec_id: str) -> bytes:

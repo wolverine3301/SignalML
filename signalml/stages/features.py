@@ -24,7 +24,15 @@ import yaml
 from pydantic import BaseModel
 
 from ..audio.segment import segment_by_silence
-from ..config import CONFIGS_DIR, AudioProfile, active_profile
+from ..config import (
+    CONFIGS_DIR,
+    AudioProfile,
+    ProfileMismatchError,
+    active_profile,
+    contract_mismatches,
+    require_profile,
+    require_sample_rate,
+)
 from ..manifest import Manifest
 from .common import song_dir, update_analysis
 
@@ -176,13 +184,40 @@ def save_features_npz(
         **feats,
         profile=profile.name,
         sr=profile.sample_rate,
+        n_fft=profile.n_fft,
         frame_hop=profile.hop_length,
         win_length=profile.win_length,
         n_mels=profile.n_mels,
+        fmax=profile.contract()["fmax"],
         mel_log_base="e",
         f0_method=cfg.f0_method,
         stem=cfg.stem,
     )
+
+
+_NPZ_CONTRACT_KEYS = {  # npz key -> AudioProfile contract key
+    "sr": "sample_rate", "n_fft": "n_fft", "frame_hop": "hop_length",
+    "win_length": "win_length", "n_mels": "n_mels", "fmax": "fmax",
+}
+
+
+def check_features_npz(path: str | Path, profile: AudioProfile) -> None:
+    """Refuse a features NPZ made under a different profile than ``profile``.
+
+    The NPZ records its profile name and every number that shapes the mel grid; both
+    are compared, so a stale file (profile edited since) is caught as well as a
+    mislabelled one. NPZs written before n_fft/fmax were recorded are held to the keys
+    they have, but a missing name is refused.
+    """
+    with np.load(str(path), allow_pickle=False) as z:
+        name = str(z["profile"]) if "profile" in z.files else None
+        recorded = {c: z[k].item() for k, c in _NPZ_CONTRACT_KEYS.items() if k in z.files}
+    require_profile(name, profile, artifact=path)
+    diffs = contract_mismatches(recorded, profile)
+    if diffs:
+        raise ProfileMismatchError(
+            f"{path}: features recorded under {profile.name!r} disagree with "
+            f"configs/audio.yaml now: {'; '.join(diffs)} - re-run features --force")
 
 
 def features(
@@ -218,12 +253,9 @@ def features(
             y, sr = sf.read(str(src), dtype="float32")
             if y.ndim == 2:
                 y = y.mean(axis=1)
-            if int(sr) != profile.sample_rate:
-                raise ValueError(
-                    f"profile mismatch: {src} is {sr} Hz but active profile "
-                    f"{profile.name!r} expects {profile.sample_rate} Hz - "
-                    f"re-run clean under this profile or switch profiles"
-                )
+            require_sample_rate(
+                sr, profile, artifact=src,
+                fix="re-run clean under this profile or switch profiles")
 
             feats = extract_features(y, int(sr), profile, cfg)
             save_features_npz(
@@ -232,6 +264,7 @@ def features(
 
             info: dict = {
                 "profile": profile.name,
+                "audio_contract": profile.contract(),
                 "f0_method": cfg.f0_method,
                 "n_frames": int(feats["mel"].shape[0]),
                 "date": _dt.date.today().isoformat(),

@@ -318,6 +318,14 @@ The checkpoint pin + `ref/` phrases are what make voices survive model retrainin
   inter-stage boundary (Q11: `dev` = 22.05 kHz for fast pipeline testing, `prod` =
   44.1 kHz for real training runs). Artifacts record their profile; profiles never mix
   within a dataset or checkpoint. Only S1 raw files keep their native format.
+  **Enforced, not just recorded (D5):** `signalml.config` owns the validators
+  (`require_profile`, `require_sample_rate`, `require_trainer_contract`; all raise
+  `ProfileMismatchError`). `clean` records `profile` + `audio_contract`; the features NPZ
+  records every mel number (`n_fft`, `fmax` added); `dataset build` refuses any
+  otherwise-eligible song cleaned under another or an unrecorded profile, checks the wav
+  header rate, and writes `audio_contract.json` (`signalml-audio-contract/0.1`) next to
+  the dataset; `train` preflight holds the generated config to *that* profile's current
+  numbers in `audio.yaml`. The header and the numbers are checked, not just the name.
 - **Paths:** `pathlib` everywhere; no `os.getcwd()` anchoring; `DATA_ROOT` from config/env.
 - **Config:** every tunable lives in `configs/*.yaml`, validated by pydantic at stage
   start; stages log their resolved config into their outputs.
