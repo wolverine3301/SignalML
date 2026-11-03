@@ -67,6 +67,7 @@ Newest last. One line each: what it is, whether it's critical path, and the verd
 | `emotion-corpora-survey` | C (D10) | EARS + CREMA-D adapters, emotion contract, labeller calibration, 4,847 lines | Low urgency, and deliberately **left out of `main`** on rig day 2026-09-20. Rebase onto `main` when it is wanted |
 | `dereverb-preprocess` | data quality (asked for in an interactive session, 2026-10-09) | **NEW OPTIONAL STAGE S4b + NEW OPTIONAL RECIPE FIELD `dereverb` (default off; manifest schema unchanged).** `signalml dereverb`: BS-RoFormer de-reverb of separated vocals (model code vendored in `third_party/msst_roformer`, `restore` extra), per-phrase keep/revert verdicts, dataset composes original + de-reverbed per phrase, and the HNR gate reads the audio actually used. `scripts/dereverb_eval.py` measures whether it's worth it | Stacked on `phrase-quality-gate` (it builds on that branch's quality gate). Verdict: run it before the v5 build? The eval numbers are in the private notes |
 | `public-singing-datasets` (from `multitrack-import`) | A (data) | 2026-10-09 one-off: public singing sets downloaded + adapters — `import-ravdess`, `import-vocadito`, `import-m4singer`, `import-gtsinger --language/--genders M` (native-phone fallback), shared `ingest/acapella.py`, draft `dataset.full_v5.yaml`; survey in `notes/candidate_corpora.md` | Go-ahead for the live-manifest imports (commands in the private run notes); language call on the non-English sets; gated sets need Logan's own request |
+| `b4-contract-tests` | B (tests) | Audit of stage/CLI contract + idempotency coverage (`docs/notes/test_coverage_audit.md`); 45 new offline tests in three new files incl. a real separate→clean→features→align→transcribe→dataset chain whose full second pass is byte-identical. **Two small production fixes**: `dataset build` over an existing dataset and `train status` without the trainer venv both crashed with tracebacks, now a stderr message + exit 1 | Skim the audit note. Decisions left for you: `.gitattributes` for `*.ps1` (3 CRLF tests fail on any Linux checkout, pre-existing), and whether `clean`/`separate --force` should reset downstream `status.*` flags |
 
 **Merged to `main` 2026-09-20** (rig day — Logan's call to land everything but the
 emotion branch): `rig-prep` (P7.3 `signalml train` wrapper, preflight, run records,
@@ -147,6 +148,8 @@ Do these when Tier A is blocked, or when a session has budget left over and A-de
 - **B3. D9 — dataset curation & QC policy** plus the sampling scripts to enforce it.
 - **B4. Test and fixture coverage gaps.** 59 modules, 25 test files. Find contract tests that
   don't exist yet; CLAUDE.md requires one per stage.
+  ✅ DONE 2026-11-03 on `b4-contract-tests` (awaiting review) — see
+  `docs/notes/test_coverage_audit.md` for the per-stage table and what is still uncovered.
 
 ---
 

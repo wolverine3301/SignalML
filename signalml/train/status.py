@@ -120,8 +120,12 @@ def collect(
 
 def _run(runner: Callable, cmd: list[str], env_overrides: dict, cfg: TrainConfig) -> dict:
     env = {**os.environ, **cfg.env, **env_overrides}
-    proc = runner(cmd, input=_PROBE, capture_output=True, text=True, env=env,
-                  encoding="utf-8", errors="replace")
+    try:
+        proc = runner(cmd, input=_PROBE, capture_output=True, text=True, env=env,
+                      encoding="utf-8", errors="replace")
+    except OSError as exc:  # trainer venv absent: report it, don't traceback
+        return {"error": f"cannot start the trainer's python ({cmd[0]}): {exc} - "
+                         f"build its venv with scripts/bootstrap_rig.ps1"}
     stdout = (getattr(proc, "stdout", "") or "").strip()
     if getattr(proc, "returncode", 0) != 0 or not stdout:
         return {"error": f"probe failed (rc={getattr(proc, 'returncode', '?')}): "
