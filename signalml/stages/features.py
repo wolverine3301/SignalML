@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from ..audio.segment import segment_by_silence
 from ..config import CONFIGS_DIR, AudioProfile, active_profile
 from ..manifest import Manifest
+from ..perf import Timer
 from .common import song_dir, update_analysis
 
 _NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -210,12 +211,14 @@ def features(
 
     for rec in work:
         try:
+            timer = Timer()
             sdir = song_dir(data_root, rec.id)
             src = sdir / "clean" / f"{cfg.stem}.wav"
             if not src.exists():
                 raise FileNotFoundError(f"clean stem missing: {src}")
 
-            y, sr = sf.read(str(src), dtype="float32")
+            with timer.phase("read"):
+                y, sr = sf.read(str(src), dtype="float32")
             if y.ndim == 2:
                 y = y.mean(axis=1)
             if int(sr) != profile.sample_rate:
@@ -225,10 +228,12 @@ def features(
                     f"re-run clean under this profile or switch profiles"
                 )
 
-            feats = extract_features(y, int(sr), profile, cfg)
-            save_features_npz(
-                sdir / "features" / f"{cfg.stem}.npz", feats, profile=profile, cfg=cfg
-            )
+            with timer.phase("extract"):  # mel + f0 + energy
+                feats = extract_features(y, int(sr), profile, cfg)
+            with timer.phase("npz_write"):
+                save_features_npz(
+                    sdir / "features" / f"{cfg.stem}.npz", feats, profile=profile, cfg=cfg
+                )
 
             info: dict = {
                 "profile": profile.name,
@@ -236,26 +241,30 @@ def features(
                 "n_frames": int(feats["mel"].shape[0]),
                 "date": _dt.date.today().isoformat(),
             }
-            if cfg.analysis:
-                tempo, beats = librosa.beat.beat_track(
-                    y=y, sr=sr, hop_length=profile.hop_length
-                )
-                info["bpm"] = round(float(np.atleast_1d(tempo)[0]), 1)
-                info["beats_sec"] = [
-                    round(float(t), 3)
-                    for t in librosa.frames_to_time(beats, sr=sr, hop_length=profile.hop_length)
-                ]
-                info["key"] = estimate_key(y, int(sr))
-            if cfg.phrases:
-                info["phrases_sec"] = [
-                    list(p)
-                    for p in segment_by_silence(
-                        y, int(sr),
-                        min_phrase_sec=cfg.phrase_min_sec,
-                        max_phrase_sec=cfg.phrase_max_sec,
+            with timer.phase("analysis"):  # bpm / key / phrase split
+                if cfg.analysis:
+                    tempo, beats = librosa.beat.beat_track(
+                        y=y, sr=sr, hop_length=profile.hop_length
                     )
-                ]
+                    info["bpm"] = round(float(np.atleast_1d(tempo)[0]), 1)
+                    info["beats_sec"] = [
+                        round(float(t), 3)
+                        for t in librosa.frames_to_time(
+                            beats, sr=sr, hop_length=profile.hop_length)
+                    ]
+                    info["key"] = estimate_key(y, int(sr))
+                if cfg.phrases:
+                    info["phrases_sec"] = [
+                        list(p)
+                        for p in segment_by_silence(
+                            y, int(sr),
+                            min_phrase_sec=cfg.phrase_min_sec,
+                            max_phrase_sec=cfg.phrase_max_sec,
+                        )
+                    ]
 
+            if timing := timer.split():
+                info["timing"] = timing
             update_analysis(sdir, "features", info)
             rec.status.featurized = True
             manifest.commit(rec)
