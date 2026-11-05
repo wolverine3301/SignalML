@@ -67,6 +67,7 @@ Newest last. One line each: what it is, whether it's critical path, and the verd
 | `emotion-corpora-survey` | C (D10) | EARS + CREMA-D adapters, emotion contract, labeller calibration, 4,847 lines | Low urgency, and deliberately **left out of `main`** on rig day 2026-09-20. Rebase onto `main` when it is wanted |
 | `dereverb-preprocess` | data quality (asked for in an interactive session, 2026-10-09) | **NEW OPTIONAL STAGE S4b + NEW OPTIONAL RECIPE FIELD `dereverb` (default off; manifest schema unchanged).** `signalml dereverb`: BS-RoFormer de-reverb of separated vocals (model code vendored in `third_party/msst_roformer`, `restore` extra), per-phrase keep/revert verdicts, dataset composes original + de-reverbed per phrase, and the HNR gate reads the audio actually used. `scripts/dereverb_eval.py` measures whether it's worth it | Stacked on `phrase-quality-gate` (it builds on that branch's quality gate). Verdict: run it before the v5 build? The eval numbers are in the private notes |
 | `public-singing-datasets` (from `multitrack-import`) | A (data) | 2026-10-09 one-off: public singing sets downloaded + adapters — `import-ravdess`, `import-vocadito`, `import-m4singer`, `import-gtsinger --language/--genders M` (native-phone fallback), shared `ingest/acapella.py`, draft `dataset.full_v5.yaml`; survey in `notes/candidate_corpora.md` | Go-ahead for the live-manifest imports (commands in the private run notes); language call on the non-English sets; gated sets need Logan's own request |
+| `a1-studio-voicelab` | A (A1, slice 1 of 4) | 2026-11-05: Studio front-end shell (left rail, transport with position-preserving A/B, queue widget, top-bar context/profile badge) + **Screen 1 Voice Lab** — plain ES modules in `signalml/studio/static/`, served by the existing stdlib server (`signalml studio serve`, open `/`). Drives the real model-free API (context, voices, scores, `segments/plan` cost line + CLI mirror, queue); model-dependent verbs (`POST /api/render`, `POST /api/voices`) now answer a structured 501 `{needs: checkpoint\|renderer}` that drives an amber "needs checkpoint" state; candidates are labelled-STUB client-side data (`static/js/stub.js`). New routes: `GET/PUT /api/pca-labels` (a **NEW file format**, `DATA_ROOT/studio/pca_labels.json`, keyed by checkpoint — no existing schema or stage contract changed), static serving. 29 new offline tests in `tests/test_studio_ui.py`. Screens 2, 2½, 3 are registered as "not built" placeholders in `static/js/screens/index.js` | Look at it (`signalml studio serve --data-root <root>`) — layout/feel was only checked headless in Chromium. Calls to make: (1) is `pca_labels.json` keyed by checkpoint under `DATA_ROOT/studio/` right, and is a CLI for it wanted (the API returns `cli: null`)? (2) 501-with-`needs` for pending verbs OK, or should they 404 until built? (3) fonts are named but not bundled. Next A1 session: Screen 2 (Performance) + the shared timeline component |
 
 **Merged to `main` 2026-09-20** (rig day — Logan's call to land everything but the
 emotion branch): `rig-prep` (P7.3 `signalml train` wrapper, preflight, run records,
@@ -90,6 +91,11 @@ Screen 3 (Bank manager).
 **Split across sessions — one screen per session.** Biggest single chunk of unblocked
 critical-path work in the repo.
 **Done when:** each screen renders and drives the real API for every model-free verb.
+
+**Status (2026-11-05): slice 1 of 4 done — shell + Screen 1 (Voice Lab)**, branch
+`a1-studio-voicelab` (see Review queue). Remaining, one screen per session: Screen 2
+(Performance — also lands the shared timeline component), Screen 2½ (targeted repair),
+Screen 3 (Bank manager). The shell registers them already (`static/js/screens/index.js`).
 
 ### A2. D5 — lock the mel contract
 

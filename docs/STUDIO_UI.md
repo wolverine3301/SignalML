@@ -389,24 +389,38 @@ POST /api/segments/plan            score (+ edited score) → segments, hashes, 
 GET  /api/render/{key}/variance    the VarianceTrack
 PUT  /api/render/{key}/variance    hand-edited curve → new key (the repair path)
 GET  /api/queue                    501 until P8 — shaped, deliberately not faked
+GET  /api/pca-labels               names the user gave the PCA sliders, for the active
+                                   checkpoint (added 2026-11-05 with the Voice Lab)
+PUT  /api/pca-labels               {axis, label} → the updated labels; 409 `needs:
+                                   "checkpoint"` with none pinned. Stored in
+                                   `DATA_ROOT/studio/pca_labels.json`, keyed by checkpoint
+                                   (the basis is recomputed per checkpoint)
+GET  /                             the front-end (`signalml/studio/static/`)
+GET  /static/<path>                its assets — allow-listed extensions, inside that folder only
 ```
 
 **Pending — each needs the renderer, or a stage that is not written yet:**
 
 ```
-POST /api/voices                   promote a candidate (full `voice new` guard path)
-POST /api/voices/{name}/reproject  → before/after ref renders, pending acceptance
+POST /api/voices                   promote a candidate (full `voice new` guard path)   501*
+POST /api/voices/{name}/reproject  → before/after ref renders, pending acceptance      501*
 POST /api/scores/import            MIDI + lyrics → score.json (P6 importer)
 POST /api/scores/retext            D4 lyric-fitting onto a fixed melody
-POST /api/render                   RenderInputs[] → job id (enqueue; cache-aware)
+POST /api/render                   RenderInputs[] → job id (enqueue; cache-aware)      501*
 GET  /api/render/{key}/audio       cached artifact
 WS   /api/events                   queue progress, stage transitions, tray updates
 ```
 
+\* Routed, and answering `501 {error, verb, needs}` where `needs` is `"checkpoint"` until
+one is pinned and `"renderer"` after that (P8). Same stance as `/api/queue`: the Voice Lab
+calls these for real, and the server's own answer is what drives the screen's "needs
+checkpoint" stub state — the UI never decides on its own that a verb is unavailable. Their
+request bodies are provisional; only the verbs are fixed here.
+
 **Transport: stdlib `http.server` for now, FastAPI when the queue lands.** §2's
 FastAPI choice is not reversed — it is the right answer for the WebSocket the job
 queue needs, and that queue arrives with the renderer in P8. Everything servable today
-is read-only JSON over eight routes, this repo already runs two stdlib servers
+is read-only JSON over eight routes (plus the PCA-label pair and the static front-end), this repo already runs two stdlib servers
 (`dash`, `ship`), and the logic all lives in `studio/api.py` as pure functions, so the
 transport swap is a file rather than a rewrite. Taking the dependency now would buy
 nothing and would have to be justified on the rig's install too.
@@ -479,16 +493,19 @@ Maps onto `STUDIO.md` §7 without changing it.
 | | Build | Status |
 |---|---|---|
 | A′ | `signalml/studio/` API core: context, scores, voices, `/api/segments/plan`, variance read/write, and `signalml studio serve / plan / variance` | **done 2026-09-18** — model-free, 25 contract tests |
-| A | shell + transport + queue + Voice Lab (temperature, seed, tray, save) | after P8. The shell is a prerequisite, not polish — the queue widget is what makes remote rendering bearable |
-| B | shelf/breed, PCA axes, blind A/B, batch | after A |
+| A | shell + transport + queue + Voice Lab (temperature, seed, tray, save) | **built 2026-11-05 (queue item A1, slice 1)** against stubbed model responses. The shell is a prerequisite, not polish — the queue widget is what makes remote rendering bearable |
+| B | shelf/breed, PCA axes, blind A/B, batch | UI built with A (stub candidates); wiring to real sampling waits for P7/P8 |
 | C | Performance: score picker, timeline, history | timeline component lands here and is reused by 2½ and 4 |
 | F | Screen 2½: F0 editing, comp lanes, freeze | the highest-value screen; needs C's timeline. Its *data* layer shipped in A′ |
 | E | Screen 4 on the same timeline | tier 1 + comping only |
 
-**No frontend has been built, on purpose.** D11 fork 1 (Gradio spike vs custom SPA) is
-still open, and writing a page now would close it by accident. `signalml studio plan`
-prints the cost bar in the terminal instead, which proves the API end to end without
-committing to a framework:
+**The first front-end slice exists (2026-11-05)** — shell + Voice Lab, plain ES modules, no
+build step, served by the same stdlib server (`signalml studio serve`, then open `/`). It
+leans the way `STUDIO.md` §2 leans (custom SPA, vanilla) but does not close D11 fork 1:
+nothing in it stops a framework swap, and the screen registry
+(`static/js/screens/index.js`) is the seam where Screens 2, 2½ and 3 slot in.
+`signalml studio plan` still prints the cost bar in the terminal, which proves the API end
+to end without a browser:
 
 ```
 songs/sng_0001/score.json -> edited.json  [prod, seed 7, voice aurora]
@@ -498,3 +515,28 @@ songs/sng_0001/score.json -> edited.json  [prod, seed 7, voice aurora]
   [  2]   4.000-  5.500s RENDER  c02eb64ed556  burn
   dropped from the old score: [2]
 ```
+
+### 13.1 What the Voice Lab slice drives, and what it stubs
+
+Real (every one of these hits the server): `GET /api/context` (top bar, profile badge, dev
+rule), `GET /api/voices` (name-collision gate on *Save*, the guard threshold read from
+`profile.json`), `GET /api/scores` + `GET /api/segments/plan` (the demo-score picker, the
+cost line, and the CLI mirror text — which is the server's `cli`, never composed in the
+browser), `GET/PUT /api/pca-labels` (axis renaming), `GET /api/queue` (501 → "lands with
+P8"), and the two model-dependent verbs `POST /api/render` and `POST /api/voices`, whose
+501 answers become the amber *NEEDS CHECKPOINT / NEEDS RENDERER* block.
+
+Stubbed (`static/js/stub.js`, labelled `STUB` on every card, never sent to the server):
+the candidates themselves — F0 contours, guard cosines and nearest singers, and the
+audio (additive synthesis along the contour, so position-preserving A/B is audible). Delete
+that file when P8 lands and the real sampling path replaces it.
+
+Known gaps this slice surfaced (the CLI mirror rule working as intended):
+
+- `PUT /api/pca-labels` returns `cli: null` — there is no `signalml studio` command for
+  naming an axis. It is a file edit today.
+- Sampling and saving have no CLI mirror until the voice bank (P7) exists.
+- The queue API's shape (job list, per-job cancel) is not fixed; the widget accepts
+  `{state: idle|working|paused, waiting, eta_sec, jobs[]}` and shows cancel disabled.
+- Fonts (Space Grotesk / IBM Plex) are named in the CSS stack but not bundled — the rig may
+  be offline, so it falls back to system fonts until someone vendors them.

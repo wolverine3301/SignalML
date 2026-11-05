@@ -9,6 +9,10 @@ functions, so swapping the transport later is a file, not a rewrite.
 
 The handler owns no logic: every route is one call into ``api`` and one
 ``model_dump``. If a route ever needs a decision made here, it belongs in ``api.py``.
+
+The front-end is plain files under ``studio/static/`` (no build step, no dependency), served
+from ``/`` and ``/static/<path>`` by the same server — D11 fork 1 stays open, since
+nothing about vanilla ES modules stops a later framework swap.
 """
 
 from __future__ import annotations
@@ -24,9 +28,20 @@ from urllib.parse import parse_qs
 from ..synth import VarianceTrack
 from . import api
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+_STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+}
+
 MAX_BODY_BYTES = 4 << 20  # a variance track is a few hundred floats; 4 MiB is generous
 
 _VARIANCE_ROUTE = re.compile(r"^/api/render/([0-9a-f]{16,64})/variance$")
+_REPROJECT_ROUTE = re.compile(r"^/api/voices/[^/]+/reproject$")
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -41,12 +56,16 @@ class _Handler(BaseHTTPRequestHandler):
         profile = self.server.profile_name
         path, query = self._split_path()
 
-        if path == "/api/context":
+        if path == "/" or path.startswith("/static/"):
+            self._static(path)
+        elif path == "/api/context":
             self._ok(api.build_context(root, profile_name=profile).model_dump())
         elif path == "/api/scores":
             self._ok([s.model_dump() for s in api.list_scores(root)])
         elif path == "/api/voices":
             self._ok([v.model_dump() for v in api.list_voices(root)])
+        elif path == "/api/pca-labels":
+            self._ok(api.read_pca_labels(root).model_dump())
         elif path == "/api/queue":
             # Shaped now, served by P8: a queue with no renderer behind it would be a
             # list that is always empty, which is worse than an honest "not yet".
@@ -63,6 +82,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 (stdlib API name)
         path, _ = self._split_path()
+        pending = self._pending_verb_for(path)
+        if pending is not None:
+            if self._read_json() is not None:  # drain the body; a bad one is still a 400
+                self._ok(api.pending_verb(self.server.data_root, pending).model_dump(),
+                         status=HTTPStatus.NOT_IMPLEMENTED)
+            return
         if path != "/api/segments/plan":
             self._error(HTTPStatus.NOT_FOUND, f"no route {path}")
             return
@@ -79,6 +104,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:  # noqa: N802 (stdlib API name)
         path, _ = self._split_path()
+        if path == "/api/pca-labels":
+            self._put_pca_label()
+            return
         match = _VARIANCE_ROUTE.match(path)
         if match is None:
             self._error(HTTPStatus.NOT_FOUND, f"no route {path}")
@@ -106,6 +134,54 @@ class _Handler(BaseHTTPRequestHandler):
                  else HTTPStatus.OK)
 
     # ---- handlers
+
+    @staticmethod
+    def _pending_verb_for(path: str) -> str | None:
+        if path == "/api/render":
+            return "render"
+        if path == "/api/voices":
+            return "voice_save"
+        if _REPROJECT_ROUTE.match(path):
+            return "reproject"
+        return None
+
+    def _put_pca_label(self) -> None:
+        body = self._read_json()
+        if body is None:
+            return
+        axis = body.get("axis")
+        label = body.get("label")
+        if label is not None and not isinstance(label, str):
+            self._error(HTTPStatus.UNPROCESSABLE_ENTITY, "'label' must be a string or null")
+            return
+        try:
+            labels = api.set_pca_label(self.server.data_root, axis, label)
+        except api.NeedsCheckpoint as exc:
+            self._ok({"error": str(exc), "needs": "checkpoint"}, status=HTTPStatus.CONFLICT)
+            return
+        except ValueError as exc:
+            self._error(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc))
+            return
+        self._ok(labels.model_dump())
+
+    def _static(self, path: str) -> None:
+        """Serve a file from ``STATIC_DIR`` - an allow-list by construction.
+
+        Resolving and then requiring the result to sit under ``STATIC_DIR`` is what stops
+        ``/static/../../etc/passwd``; the extension table stops it serving anything that
+        is not a front-end asset even if one is dropped in the folder.
+        """
+        relative = "index.html" if path == "/" else path.removeprefix("/static/")
+        target = (STATIC_DIR / relative).resolve()
+        content_type = _STATIC_TYPES.get(target.suffix)
+        if (
+            content_type is None
+            or not target.is_relative_to(STATIC_DIR)
+            or not target.is_file()
+        ):
+            self._error(HTTPStatus.NOT_FOUND, f"no route {path}")
+            return
+        self._send(HTTPStatus.OK, target.read_bytes(), content_type)
 
     def _get_variance(self, key: str) -> None:
         try:
@@ -191,9 +267,12 @@ class _Handler(BaseHTTPRequestHandler):
     def _error(self, status: HTTPStatus, message: str) -> None:
         self._send(status, json.dumps({"error": message}).encode("utf-8"))
 
-    def _send(self, status: HTTPStatus, body: bytes) -> None:
+    def _send(
+        self, status: HTTPStatus, body: bytes,
+        content_type: str = "application/json; charset=utf-8",
+    ) -> None:
         self.send_response(int(status))
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

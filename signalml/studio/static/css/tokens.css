@@ -1,0 +1,32 @@
+/* Tokens inherited verbatim from signalml/dash/index.html (docs/STUDIO_UI.md §2),
+   plus --critical-ink for red *text* (#d03b3b is 3.7:1 on --surface). */
+:root {
+  --page: #0d0d0d;
+  --surface: #1a1a19;
+  --surface-2: #232322;
+  --grid: #2c2c2a;
+  --ink: #ffffff;
+  --ink-2: #c3c2b7;
+  --ink-3: #898781;
+  --border: rgba(255, 255, 255, 0.10);
+  --series: #3987e5;
+  --good: #0ca30c;
+  --warning: #fab219;
+  --critical: #d03b3b;
+  --critical-ink: #e86a6a;
+
+  /* Colour semantics are fixed, never decorative: blue = live/selected,
+     amber = costs you something, green = passes a gate, red = blocked, grey = inert. */
+  --blue-tint: rgba(57, 135, 229, 0.14);
+  --amber-tint: rgba(250, 178, 25, 0.12);
+  --green-tint: rgba(12, 163, 12, 0.14);
+  --red-tint: rgba(208, 59, 59, 0.14);
+
+  --font-display: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --topbar-h: 52px;
+  --rail-w: 64px;
+  --transport-h: 72px;
+}

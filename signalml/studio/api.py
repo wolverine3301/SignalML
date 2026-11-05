@@ -57,12 +57,18 @@ from ..synth import (
 from ..synth.render import RECORD_FILENAME, VARIANCE_FILENAME
 
 STUDIO_API_FORMAT = "signalml-studio/0.1"
+PCA_LABELS_FORMAT = "signalml-studio-pca-labels/0.1"
 
 SCORE_FILENAME = "score.json"
 VOICES_DIRNAME = "voices"
 PROFILE_FILENAME = "profile.json"
 EMBEDDING_FILENAME = "embedding.npy"
 REF_DIRNAME = "ref"
+
+# Axis names the user typed in the Voice Lab. Lives under the data root, not the repo.
+PCA_LABELS_PATH = "studio/pca_labels.json"
+MAX_PCA_AXES = 32  # the UI exposes the top ~6-10; this only bounds what is accepted
+MAX_PCA_LABEL_CHARS = 40
 
 # Where the active checkpoint is declared until P7 grows a real registry.
 CHECKPOINT_POINTER = "checkpoints/ACTIVE"
@@ -617,3 +623,128 @@ def write_variance(
         record=record,
         cli=f"signalml studio variance {key} --apply <edited.json>",
     )
+
+
+# ------------------------------------------------------------------- PCA axis labels
+
+
+class PcaLabels(BaseModel):
+    """Names the user gave the Voice Lab's PCA sliders (docs/STUDIO_UI.md §4).
+
+    Keyed by checkpoint because the PCA basis is recomputed per checkpoint: "axis 2" of
+    one model is not "axis 2" of the next, so a label carried across would be a lie.
+    ``checkpoint`` is ``None`` before P7, and then there is no basis to name at all.
+    """
+
+    format: str = PCA_LABELS_FORMAT
+    checkpoint: str | None
+    labels: dict[str, str] = Field(default_factory=dict)  # axis index (as str) -> name
+    # No CLI exists for this yet; None is the honest value (docs/STUDIO_UI.md §3.2 -
+    # a panel that cannot write its command line has found a gap in the CLI).
+    cli: str | None = None
+
+
+class NeedsCheckpoint(Exception):
+    """A verb that has nothing to act on until a checkpoint is pinned."""
+
+
+def _read_label_file(data_root: Path) -> dict[str, dict[str, str]]:
+    path = data_root / PCA_LABELS_PATH
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}  # a hand-mangled file reads as "no labels", and the next write fixes it
+    table = raw.get("checkpoints") if isinstance(raw, dict) else None
+    if not isinstance(table, dict):
+        return {}
+    return {
+        str(ckpt): {str(k): str(v) for k, v in labels.items()}
+        for ckpt, labels in table.items()
+        if isinstance(labels, dict)
+    }
+
+
+def read_pca_labels(data_root: str | Path) -> PcaLabels:
+    data_root = Path(data_root)
+    checkpoint, _ = resolve_checkpoint(data_root)
+    if checkpoint is None:
+        return PcaLabels(checkpoint=None)
+    return PcaLabels(checkpoint=checkpoint,
+                     labels=_read_label_file(data_root).get(checkpoint, {}))
+
+
+def set_pca_label(data_root: str | Path, axis: int, label: str | None) -> PcaLabels:
+    """Name (or, with an empty label, un-name) one axis of the active checkpoint's basis.
+
+    Raises :class:`NeedsCheckpoint` with no checkpoint pinned and ``ValueError`` for an
+    out-of-range axis or an unusable label. Writes atomically so a crash mid-save cannot
+    leave a half-written file that later reads as "no labels".
+    """
+    data_root = Path(data_root)
+    checkpoint, _ = resolve_checkpoint(data_root)
+    if checkpoint is None:
+        raise NeedsCheckpoint("PCA axes belong to a checkpoint's basis; none is pinned")
+    if isinstance(axis, bool) or not isinstance(axis, int) or not 0 <= axis < MAX_PCA_AXES:
+        raise ValueError(f"axis must be an integer in 0..{MAX_PCA_AXES - 1}")
+    text = (label or "").strip()
+    if len(text) > MAX_PCA_LABEL_CHARS:
+        raise ValueError(f"label over {MAX_PCA_LABEL_CHARS} characters")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("label contains control characters")
+
+    table = _read_label_file(data_root)
+    mine = table.setdefault(checkpoint, {})
+    if text:
+        mine[str(axis)] = text
+    else:
+        mine.pop(str(axis), None)
+    if not mine:
+        table.pop(checkpoint, None)
+
+    path = data_root / PCA_LABELS_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps({"format": PCA_LABELS_FORMAT, "checkpoints": table},
+                   indent=2, ensure_ascii=False, sort_keys=True),
+        encoding="utf-8",
+    )
+    os.replace(tmp, path)
+    return PcaLabels(checkpoint=checkpoint, labels=dict(mine))
+
+
+# ------------------------------------------------------------------ pending verbs
+
+
+class PendingVerb(BaseModel):
+    """The honest answer for a verb whose route is shaped but not served yet.
+
+    Same stance as ``/api/queue``: a button that appears to work and does nothing is
+    worse than a 501 that says why. ``needs`` is machine-readable so the UI can show a
+    stub state without parsing prose: ``"checkpoint"`` until one is pinned, then
+    ``"renderer"`` until P8 lands the model call.
+    """
+
+    error: str
+    verb: str
+    needs: Literal["checkpoint", "renderer"]
+
+
+PENDING_VERBS = {
+    "render": "queue a render (RenderInputs[] -> job id)",
+    "voice_save": "promote a candidate through the full `voice new` guard path",
+    "reproject": "re-project a voice onto the active checkpoint",
+}
+
+
+def pending_verb(data_root: str | Path, verb: str) -> PendingVerb:
+    checkpoint, _ = resolve_checkpoint(data_root)
+    needs: Literal["checkpoint", "renderer"] = "checkpoint" if checkpoint is None else "renderer"
+    reason = (
+        "needs a checkpoint - none is pinned (expected before P7 trains one)"
+        if needs == "checkpoint"
+        else "needs the renderer, which lands in P8 (docs/STUDIO_UI.md section 13)"
+    )
+    return PendingVerb(error=f"{PENDING_VERBS[verb]}: {reason}", verb=verb, needs=needs)
