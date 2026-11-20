@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 import soundfile as sf
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Formats libsndfile may not read (duration probing falls back to None for these).
 AUDIO_EXTS = {
@@ -34,13 +34,22 @@ ENV_DATA_ROOT = "SIGNALML_DATA_ROOT"
 MANIFEST_NAME = "manifest.jsonl"
 
 
-class SourceInfo(BaseModel):
+class _ManifestModel(BaseModel):
+    """Base of every manifest model. Fields this checkout does not know are KEPT and
+    written back by ``save``: an older branch re-saving the manifest must not silently
+    strip a newer branch's fields (a flag that keeps restricted audio out of training is
+    exactly the kind of field that would vanish without an error)."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class SourceInfo(_ManifestModel):
     kind: Literal["youtube", "local", "other"] = "local"
     url: str | None = None
     retrieved: str | None = None  # ISO date
 
 
-class FileInfo(BaseModel):
+class FileInfo(_ManifestModel):
     path: str  # relative to DATA_ROOT, posix-style
     sha256: str
     duration_sec: float | None = None
@@ -48,7 +57,7 @@ class FileInfo(BaseModel):
     channels: int | None = None
 
 
-class MetaInfo(BaseModel):
+class MetaInfo(_ManifestModel):
     singer: str | None = None
     gender: Literal["F", "M"] | None = None  # required non-null before dataset build (S6b)
     song: str | None = None
@@ -80,7 +89,7 @@ class MetaInfo(BaseModel):
     excluded: str | None = None
 
 
-class StatusFlags(BaseModel):
+class StatusFlags(_ManifestModel):
     separated: bool = False
     cleaned: bool = False
     aligned: bool = False
@@ -90,13 +99,13 @@ class StatusFlags(BaseModel):
     transcribed: bool = False
 
 
-class QualityInfo(BaseModel):
+class QualityInfo(_ManifestModel):
     separation_snr_est: float | None = None
     align_score: float | None = None
     notes: str = ""
 
 
-class ManifestRecord(BaseModel):
+class ManifestRecord(_ManifestModel):
     id: str
     source: SourceInfo = Field(default_factory=SourceInfo)
     file: FileInfo

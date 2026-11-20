@@ -349,3 +349,21 @@ class TestScan:
     def test_scan_missing_path_raises(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             scan_directory(tmp_path / "nowhere")
+
+
+def test_unknown_fields_survive_a_resave(tmp_path):
+    """A field written by a newer checkout must survive load + save by an older one."""
+    path = tmp_path / "manifest.jsonl"
+    rec = json.loads(_record("sng_0001").model_dump_json())
+    rec["meta"]["restricted"] = "tos-no-train"
+    rec["status"]["future_stage"] = True
+    rec["provenance"] = {"by": "newer branch"}
+    path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    m = Manifest(path)
+    m.add(_record("sng_0002", sha="def"))
+    m.save()
+    back = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert back[0]["meta"]["restricted"] == "tos-no-train"
+    assert back[0]["status"]["future_stage"] is True
+    assert back[0]["provenance"] == {"by": "newer branch"}
+    assert "restricted" not in back[1]["meta"]
