@@ -771,11 +771,15 @@ def _cmd_dataset_build(args: argparse.Namespace) -> int:
     from .manifest import resolve_data_root
     from .stages.dataset import build, load_dataset_recipe
 
-    summary = build(
-        resolve_data_root(args.data_root),
-        recipe=load_dataset_recipe(args.recipe),
-        force=args.force,
-    )
+    try:
+        summary = build(
+            resolve_data_root(args.data_root),
+            recipe=load_dataset_recipe(args.recipe),
+            force=args.force,
+        )
+    except FileExistsError as exc:  # an existing dataset is refused, not a crash
+        print(f"dataset build: {exc}", file=sys.stderr)
+        return 1
     print(f"dataset build: {summary.clips} clip(s) / {summary.seconds / 3600:.2f} h "
           f"from {len(summary.songs_used)} song(s) -> {summary.out_dir}")
     if summary.dropped_clips:
