@@ -539,7 +539,7 @@ def _cmd_manifest_report(args: argparse.Namespace) -> int:
     from .manifest import Manifest, manifest_report, resolve_data_root
 
     manifest = Manifest.for_data_root(resolve_data_root(args.data_root))
-    print(manifest_report(manifest))
+    print(manifest_report(manifest, timing=args.timing))
     return 0
 
 
@@ -1315,6 +1315,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     report_p.add_argument("--data-root", default=None,
                           help="data root (default: $SIGNALML_DATA_ROOT or ./data)")
+    report_p.add_argument("--timing", action="store_true",
+                          help="also show per-stage timings recorded in analysis.json")
     report_p.set_defaults(func=_cmd_manifest_report)
     import_p = manifest_sub.add_parser(
         "import-stems",

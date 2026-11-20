@@ -27,6 +27,7 @@ from scipy import signal as _sig
 
 from ..config import CONFIGS_DIR, AudioProfile, active_profile
 from ..manifest import Manifest
+from ..perf import Timer
 from .common import song_dir, update_analysis
 
 
@@ -176,6 +177,7 @@ def clean(
 
     for rec in work:
         try:
+            timer = Timer()
             sdir = song_dir(data_root, rec.id)
             clean_dir = sdir / "clean"
             per_stem: dict[str, dict] = {}
@@ -183,28 +185,30 @@ def clean(
                 src = sdir / "stems" / f"{stem}.wav"
                 if not src.exists():
                     raise FileNotFoundError(f"stem missing: {src}")
-                y, sr = librosa.load(
-                    str(src),
-                    sr=profile.sample_rate if cfg.resample else None,
-                    mono=profile.mono if cfg.resample else False,
-                )
-                y, stats = process_audio(y, int(sr), cfg)
+                with timer.phase("read"):  # includes the resample to the profile rate
+                    y, sr = librosa.load(
+                        str(src),
+                        sr=profile.sample_rate if cfg.resample else None,
+                        mono=profile.mono if cfg.resample else False,
+                    )
+                with timer.phase("process"):  # highpass / loudness / silence map
+                    y, stats = process_audio(y, int(sr), cfg)
 
-                clean_dir.mkdir(parents=True, exist_ok=True)
-                out = y.T if y.ndim == 2 else y  # soundfile wants (T,) / (T, C)
-                sf.write(str(clean_dir / f"{stem}.wav"), out.astype(np.float32), int(sr))
+                with timer.phase("write"):
+                    clean_dir.mkdir(parents=True, exist_ok=True)
+                    out = y.T if y.ndim == 2 else y  # soundfile wants (T,) / (T, C)
+                    sf.write(str(clean_dir / f"{stem}.wav"), out.astype(np.float32), int(sr))
                 per_stem[stem] = {"sample_rate": int(sr), **stats}
 
-            update_analysis(
-                sdir,
-                "clean",
-                {
-                    "profile": profile.name,
-                    "resampled": cfg.resample,
-                    "stems": per_stem,
-                    "date": _dt.date.today().isoformat(),
-                },
-            )
+            section = {
+                "profile": profile.name,
+                "resampled": cfg.resample,
+                "stems": per_stem,
+                "date": _dt.date.today().isoformat(),
+            }
+            if timing := timer.split():
+                section["timing"] = timing
+            update_analysis(sdir, "clean", section)
             rec.status.cleaned = True
             manifest.commit(rec)
             summary.cleaned.append(rec.id)

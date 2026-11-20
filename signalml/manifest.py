@@ -633,12 +633,13 @@ def _hours(records: list[ManifestRecord]) -> float:
     return round(sum(r.file.duration_sec or 0.0 for r in records) / 3600, 2)
 
 
-def manifest_report(manifest: Manifest) -> str:
+def manifest_report(manifest: Manifest, *, timing: bool = False) -> str:
     """Corpus census: the numbers that shape training decisions (ARCHITECTURE §4/§7).
 
     Singer *count* is the load-bearing one — it decides whether the voice-bank
     sampling space produces novel voices or blends. Also reports lyrics coverage
     (Q14 verification pass), language/gender/source-quality splits, and stage status.
+    ``timing=True`` appends per-stage timings recorded in analysis.json (``signalml.perf``).
     """
     recs = manifest.records
     lines = [f"records: {len(recs)}   hours: {_hours(recs)}"]
@@ -676,4 +677,8 @@ def manifest_report(manifest: Manifest) -> str:
     for flag in StatusFlags.model_fields:
         done = sum(1 for r in recs if getattr(r.status, flag))
         lines.append(f"  {flag}: {done}/{len(recs)}")
+    if timing:  # opt-in so the default census output is unchanged
+        from .perf import timing_report
+
+        lines.append("\n" + timing_report(manifest))
     return "\n".join(lines)

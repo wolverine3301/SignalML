@@ -31,12 +31,12 @@ addressed by the protocol below.
 
 ## Session protocol
 
-1. **Branch from `main`.** Never from another unreviewed branch. Name it for the queue id:
+1. **Branch from `dev`.** `dev` is the integration trunk — finished work merges back into it, so the next session starts from everything done so far. `main` is the public release line and moves only by a deliberate release. Never branch from another unreviewed branch. Name it for the queue id:
    `a2-mel-contract`, not `misc-fixes`.
 2. **One queue item per session.** Finish it or leave it clearly half-done with a note —
    do not start a second item to fill leftover budget. Spare budget goes to depth on the
    same item (tests, edge cases, docs), not breadth.
-3. **Never push. Never merge. Never touch `main`.** Commit on the branch and stop.
+3. **Never push. Never merge. Never touch `main` or `dev`.** Commit on the branch and stop.
 4. **The dev loop gates the commit:** `python -m uv sync`, `python -m uv run pytest`,
    `python -m uv run ruff check .` — all green, or the commit message says plainly what
    is failing and why.
@@ -67,7 +67,8 @@ Newest last. One line each: what it is, whether it's critical path, and the verd
 | `emotion-corpora-survey` | C (D10) | EARS + CREMA-D adapters, emotion contract, labeller calibration, 4,847 lines | Low urgency, and deliberately **left out of `main`** on rig day 2026-09-20. Rebase onto `main` when it is wanted |
 | `dereverb-preprocess` | data quality (asked for in an interactive session, 2026-10-09) | **NEW OPTIONAL STAGE S4b + NEW OPTIONAL RECIPE FIELD `dereverb` (default off; manifest schema unchanged).** `signalml dereverb`: BS-RoFormer de-reverb of separated vocals (model code vendored in `third_party/msst_roformer`, `restore` extra), per-phrase keep/revert verdicts, dataset composes original + de-reverbed per phrase, and the HNR gate reads the audio actually used. `scripts/dereverb_eval.py` measures whether it's worth it | Stacked on `phrase-quality-gate` (it builds on that branch's quality gate). Verdict: run it before the v5 build? The eval numbers are in the private notes |
 | `public-singing-datasets` (from `multitrack-import`) | A (data) | 2026-10-09 one-off: public singing sets downloaded + adapters — `import-ravdess`, `import-vocadito`, `import-m4singer`, `import-gtsinger --language/--genders M` (native-phone fallback), shared `ingest/acapella.py`, draft `dataset.full_v5.yaml`; survey in `notes/candidate_corpora.md` | Go-ahead for the live-manifest imports (commands in the private run notes); language call on the non-English sets; gated sets need Logan's own request |
-| `b4-contract-tests` | B (tests) | Audit of stage/CLI contract + idempotency coverage (`docs/notes/test_coverage_audit.md`); 45 new offline tests in three new files incl. a real separate→clean→features→align→transcribe→dataset chain whose full second pass is byte-identical. **Two small production fixes**: `dataset build` over an existing dataset and `train status` without the trainer venv both crashed with tracebacks, now a stderr message + exit 1 | Skim the audit note. Decisions left for you: `.gitattributes` for `*.ps1` (3 CRLF tests fail on any Linux checkout, pre-existing), and whether `clean`/`separate --force` should reset downstream `status.*` flags |
+
+**Merged 2026-11-20** (branch audit — the start of the `dev` trunk): `b4-contract-tests` (B4 contract/idempotency tests + two CLI crash fixes; its open questions — `.gitattributes` for `*.ps1`, whether `--force` resets downstream `status.*` — still stand), `a6-perf-timing` (A6 first slice), `manifest-keep-unknown`.
 
 **Merged to `main` 2026-09-20** (rig day — Logan's call to land everything but the
 emotion branch): `rig-prep` (P7.3 `signalml train` wrapper, preflight, run records,
@@ -130,10 +131,14 @@ note transcriber is an endorsed direction in OPEN_QUESTIONS.
 **What is left for variance training:** notes over a whole dataset (SOME's `batch_infer.py`,
 ~2 clips/s on CPU) then `signalml train variance`.
 
-### A6. Pipeline performance instrumentation
+### A6. Pipeline performance instrumentation ✅ DONE (first slice) — branch `a6-perf-timing`
 
-`docs/notes/perf_instrumentation.md` has the design; no implementation exists.
-**Done when:** stage timings land in `analysis.json` and `manifest report` can show them.
+`docs/notes/perf_instrumentation.md` has the design. Built: `signalml/perf.py` (`Timer`,
+`SIGNALML_PERF=0` off switch, never raises), per-song `timing` in the `clean` and
+`features` sections of `analysis.json`, and `manifest report --timing`.
+**Not built (still in the design doc):** the per-run `DATA_ROOT/runs/*.json` record with
+incremental writes, `signalml perf report`, and timing for separate / align / dataset /
+acquire. Align is the high-value one and needs the incremental-write path first.
 
 ---
 
@@ -159,7 +164,7 @@ Not "someday never" — genuinely endorsed direction, just *after* the singing M
 speech (D10) is the eventual payoff of the singing work: "emotional music notes" controlling
 tone and delivery in TTS. It cannot be evaluated until the singing model exists.
 
-- Continue D10 emotion corpora (branch from `main`).
+- Continue D10 emotion corpora (branch from `dev`).
 - P9 symbolic-first instrumental generation.
 - Universal-phoneme-set cross-lingual work (Gaelic wave-2).
 
