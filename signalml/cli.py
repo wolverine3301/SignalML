@@ -792,6 +792,21 @@ def _cmd_dataset_build(args: argparse.Namespace) -> int:
     return 0 if summary.clips else 1
 
 
+def _cmd_dataset_yield(args: argparse.Namespace) -> int:
+    from .manifest import resolve_data_root
+    from .stages.dataset import load_dataset_recipe
+    from .stages.dataset_yield import dataset_yield, format_report, write_csv
+
+    songs = dataset_yield(resolve_data_root(args.data_root),
+                          recipe=load_dataset_recipe(args.recipe), by=args.by,
+                          groups=args.group or None, ids=args.ids or None,
+                          evidence=not args.no_evidence)
+    print(format_report(songs, by=args.by, worst=args.worst))
+    if args.csv:
+        print(f"\nper-song rows -> {write_csv(songs, args.csv)}")
+    return 0 if songs else 1
+
+
 def _cmd_train(args: argparse.Namespace) -> int:
     from .manifest import resolve_data_root
     from .train.runner import (
@@ -1760,6 +1775,25 @@ def main(argv: list[str] | None = None) -> int:
     build_p.add_argument("--force", action="store_true",
                          help="rebuild an existing dataset directory")
     build_p.set_defaults(func=_cmd_dataset_build)
+
+    yield_p = dataset_sub.add_parser(
+        "yield",
+        help="where each song's singing goes on the way into a dataset (read-only)")
+    yield_p.add_argument("--data-root", default=None,
+                         help="data root (default: $SIGNALML_DATA_ROOT or ./data)")
+    yield_p.add_argument("--recipe", default=None,
+                         help="recipe yaml to account against (default: configs/dataset.yaml)")
+    yield_p.add_argument("--by", choices=("batch", "singer", "corpus"), default="batch",
+                         help="group songs by RAW/<batch>/, singer or corpus (default batch)")
+    yield_p.add_argument("--group", nargs="*", default=[], metavar="PATTERN",
+                         help="only these groups (of --by), shell patterns ok: '*13*'")
+    yield_p.add_argument("--ids", nargs="*", default=[], help="only these record ids")
+    yield_p.add_argument("--worst", type=int, default=15,
+                         help="list this many songs that lose the most (default 15)")
+    yield_p.add_argument("--csv", default=None, help="also write one row per song here")
+    yield_p.add_argument("--no-evidence", action="store_true",
+                         help="skip the lyrics-vs-Whisper check (faster on big corpora)")
+    yield_p.set_defaults(func=_cmd_dataset_yield)
 
     var_p = dataset_sub.add_parser(
         "variance-config",

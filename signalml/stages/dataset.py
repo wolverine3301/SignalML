@@ -317,6 +317,7 @@ def vowel_onset_groups(tokens: tuple[str, ...] | list[str],
 def segment_phones(
     phones: list[dict], cfg: SegmentationCfg, *, audio_len_sec: float,
     blocked: list[tuple[float, float]] | None = None,
+    drops: list[tuple[str, float, float]] | None = None,
 ) -> tuple[list[Clip], int]:
     """Cut aligned phones into training clips at silence gaps.
 
@@ -328,6 +329,10 @@ def segment_phones(
     ``blocked``: audio intervals no clip may reach into (gated phrases, whose phones
     the caller has already removed) - a clip always ends before one, and its padding
     stops at the edge, so that audio is never labelled as silence.
+
+    ``drops``: when given, every dropped group is appended as ``(why, start, end)``,
+    ``why`` = ``"spn"`` (it held a noise phone) or ``"short"`` (under min_clip_sec) -
+    what ``dataset yield`` reads to say where the singing went.
     """
     blocked = sorted(blocked or [])
 
@@ -355,6 +360,9 @@ def segment_phones(
         has_noise = any(p.get("noise") for p in g)
         if span < cfg.min_clip_sec or (cfg.drop_noise_clips and has_noise):
             dropped += 1
+            if drops is not None:
+                why = "spn" if cfg.drop_noise_clips and has_noise else "short"
+                drops.append((why, g[0]["start"], g[-1]["end"]))
             return
         lo, hi = pad_bounds(g[0]["start"], g[-1]["end"])
         start = max(0.0, lo, g[0]["start"] - cfg.pad_sec)
@@ -558,6 +566,73 @@ def _select(manifest: Manifest, recipe: DatasetRecipe, summary: BuildSummary,
     return selected
 
 
+NO_CLIPS = "no usable clips after segmentation"
+
+
+@dataclass
+class SongCut:
+    """One song's segmentation, with what was left out and why. ``skip`` set = the
+    whole song is out; ``gated`` / ``drops`` are ``(why, start, end)`` spans."""
+
+    skip: str | None = None
+    clips: list[Clip] = field(default_factory=list)
+    dropped: int = 0
+    gated: list[tuple[str, float, float]] = field(default_factory=list)
+    drops: list[tuple[str, float, float]] = field(default_factory=list)
+    utterances: list[dict] | None = None  # the phrase windows (with hnr_db if gated on it)
+    phones: list[dict] = field(default_factory=list)  # as aligned, before the gate
+
+
+def cut_song(rec: ManifestRecord, recipe: DatasetRecipe, data_root: Path) -> SongCut:
+    """Segment one selected song exactly as ``build`` does (phrase gate included)."""
+    out = SongCut()
+    gate = recipe.phrase_gate
+    sdir = song_dir(data_root, rec.id)
+    suffix = (_variant_suffix(data_root, rec.id, recipe.alignment_variant) or ""
+              if recipe.alignment_variant else "")
+    phones_path = sdir / "align" / f"phones{suffix}.json"
+    if not phones_path.exists():
+        out.skip = f"no {phones_path.name} (alignment variant missing)"
+        return out
+    phones = out.phones = json.loads(phones_path.read_text(encoding="utf-8"))["phones"]
+    utts_path = sdir / "align" / f"utterances{suffix}.json"
+    if utts_path.exists():
+        out.utterances = json.loads(utts_path.read_text(encoding="utf-8"))
+    blocked: list[tuple[float, float]] = []
+    if gate.enabled:
+        if out.utterances is None:
+            out.skip = (f"phrase_gate on but no {utts_path.name} "
+                        f"(align --phrases writes it)")
+            return out
+        utts = out.utterances
+        if gate.min_hnr_db is not None and rec.meta.source_quality in gate.quality_scope:
+            quality = load_quality(utts_path.parent, utts_path.name, utts)
+            if quality is None:
+                out.skip = (f"phrase_gate min_hnr_db on but no current "
+                            f"{quality_name(utts_path.name)} (signalml quality writes it)")
+                return out
+            utts = [{**u, "hnr_db": q["hnr_db"]} for u, q in zip(utts, quality)]
+            verdicts = _dereverb_verdicts(rec, recipe, data_root, suffix)
+            if verdicts is not None:  # judge the audio the clip will actually use
+                utts = [{**u, "hnr_db": v["after"]["hnr_db"]} if v["keep"] else u
+                        for u, v in zip(utts, verdicts)]
+            out.utterances = utts
+        for u in utts:
+            why = phrase_fails(u, gate)
+            if why:
+                blocked.append((u["start"], u["end"]))
+                out.gated.append((why, u["start"], u["end"]))
+        phones = [p for p in phones if not any(
+            bs <= (p["start"] + p["end"]) / 2 < be for bs, be in blocked)]
+    info = sf.info(str(sdir / "clean" / "vocals.wav"))
+    out.clips, out.dropped = segment_phones(
+        phones, recipe.segmentation, audio_len_sec=info.frames / info.samplerate,
+        blocked=blocked, drops=out.drops)
+    if not out.clips:
+        out.skip = NO_CLIPS
+    return out
+
+
 def _cut_all(
     selected: list[ManifestRecord], recipe: DatasetRecipe, summary: BuildSummary,
     data_root: Path,
@@ -571,52 +646,15 @@ def _cut_all(
     """
     cut: dict[str, tuple[list[Clip], int]] = {}
     kept: list[ManifestRecord] = []
-    gate = recipe.phrase_gate
     for rec in selected:
-        sdir = song_dir(data_root, rec.id)
-        suffix = (_variant_suffix(data_root, rec.id, recipe.alignment_variant) or ""
-                  if recipe.alignment_variant else "")
-        phones_path = sdir / "align" / f"phones{suffix}.json"
-        if not phones_path.exists():
-            summary.skipped[rec.id] = f"no {phones_path.name} (alignment variant missing)"
+        song = cut_song(rec, recipe, data_root)
+        for why, start, end in song.gated:
+            summary.gated_phrases[why] = summary.gated_phrases.get(why, 0) + 1
+            summary.gated_sec += end - start
+        if song.skip:
+            summary.skipped[rec.id] = song.skip
             continue
-        phones = json.loads(phones_path.read_text(encoding="utf-8"))["phones"]
-        blocked: list[tuple[float, float]] = []
-        if gate.enabled:
-            utts_path = sdir / "align" / f"utterances{suffix}.json"
-            if not utts_path.exists():
-                summary.skipped[rec.id] = (f"phrase_gate on but no {utts_path.name} "
-                                           f"(align --phrases writes it)")
-                continue
-            utts = json.loads(utts_path.read_text(encoding="utf-8"))
-            if gate.min_hnr_db is not None and rec.meta.source_quality in gate.quality_scope:
-                quality = load_quality(utts_path.parent, utts_path.name, utts)
-                if quality is None:
-                    summary.skipped[rec.id] = (
-                        f"phrase_gate min_hnr_db on but no current "
-                        f"{quality_name(utts_path.name)} (signalml quality writes it)")
-                    continue
-                utts = [{**u, "hnr_db": q["hnr_db"]} for u, q in zip(utts, quality)]
-                verdicts = _dereverb_verdicts(rec, recipe, data_root, suffix)
-                if verdicts is not None:  # judge the audio the clip will actually use
-                    utts = [{**u, "hnr_db": v["after"]["hnr_db"]} if v["keep"] else u
-                            for u, v in zip(utts, verdicts)]
-            for u in utts:
-                why = phrase_fails(u, gate)
-                if why:
-                    blocked.append((u["start"], u["end"]))
-                    summary.gated_phrases[why] = summary.gated_phrases.get(why, 0) + 1
-                    summary.gated_sec += u["end"] - u["start"]
-            phones = [p for p in phones if not any(
-                bs <= (p["start"] + p["end"]) / 2 < be for bs, be in blocked)]
-        info = sf.info(str(sdir / "clean" / "vocals.wav"))
-        clips, dropped = segment_phones(
-            phones, recipe.segmentation,
-            audio_len_sec=info.frames / info.samplerate, blocked=blocked)
-        if not clips:
-            summary.skipped[rec.id] = "no usable clips after segmentation"
-            continue
-        cut[rec.id] = (clips, dropped)
+        cut[rec.id] = (song.clips, song.dropped)
         kept.append(rec)
     return kept, cut
 
