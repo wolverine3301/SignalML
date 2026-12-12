@@ -124,7 +124,11 @@ key: fix 15 changes its output for scores with a gap before a slur.
   Linux (it failed in every cloud session) and the scripts work from any clone.
 - CI: `.github/workflows/dev-loop.yml` runs sync (`--locked`), pytest and ruff on Ubuntu
   (Python 3.11, the floor, and 3.13) and on Windows (3.13), and parses every
-  `scripts/*.ps1` with Windows PowerShell 5.1.
+  `scripts/*.ps1` with Windows PowerShell 5.1. **It has not run yet:** GitHub refused
+  the first run's jobs before they started ("your account is locked due to a billing
+  issue"), so every push shows a failed check until the account's billing is sorted.
+  Locally the suite passes on 3.11 and 3.13, and actionlint finds nothing; the Windows
+  jobs are untested.
 - `docs/AGENT_QUEUE.md`: the session protocol says what to do when `dev` is not on the
   remote, and that a cloud session must push its own branch (its container is thrown
   away). Two Review-queue rows whose branches are already in `main` are moved out, and
