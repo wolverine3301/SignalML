@@ -91,10 +91,13 @@ def segment_to_ds(notes: list[NoteEvent], *, phone_set: str, mode: PhNumMode = "
         length = note.end - note.start
         nxt = notes[i + 1] if i + 1 < len(notes) else None
         gap = (nxt.start - note.end) if nxt else 0.0
-        if 0 < gap < MIN_INNER_REST_SEC:
-            length += gap  # a sliver of silence is phrasing: hold the note through it
-        add(note_name(note.midi), length, note.slur, "note", list(note.phonemes))
-        if gap >= MIN_INNER_REST_SEC:
+        # hold the note through a sliver of silence (phrasing), and through any gap
+        # before a slur: the slur continues this vowel, and a rest between them would
+        # hand the slurred note to SP - sung as silence (segment.py never splits there)
+        held = 0 < gap and (gap < MIN_INNER_REST_SEC or nxt.slur)
+        add(note_name(note.midi), length + (gap if held else 0.0), note.slur, "note",
+            list(note.phonemes))
+        if gap > 0 and not held:
             add(REST, gap, False, REST, [])
     add(REST, pad_sec, False, REST, [])
 

@@ -255,7 +255,9 @@ class ChainG2P:
         raise G2PError(f"no backend pronounced {word!r}: {'; '.join(errors)}")
 
 
-_WORD_RE = re.compile(r"[^\W\d_]+[''']?[^\W\d_]*", re.UNICODE)
+# a word is letters with at most one apostrophe inside, typed or typographic ("don't",
+# "don\u2019t"); a leading one ("'cause") is not part of the word
+_WORD_RE = re.compile(r"[^\W\d_]+['\u2019\u2018]?[^\W\d_]*", re.UNICODE)
 
 
 def words_in_text(text: str) -> list[str]:

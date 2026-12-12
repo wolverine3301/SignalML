@@ -35,7 +35,7 @@ import os
 import re
 import socket
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterator, Literal
 
 from pydantic import BaseModel, Field
@@ -161,6 +161,27 @@ class HashCache:
 
 def stage_dir(data_root: str | Path, name: str) -> Path:
     return Path(data_root) / SHIP_DIRNAME / name
+
+
+def is_safe_relpath(path: str) -> bool:
+    """A plain relative posix path that stays inside the root it is joined to: no
+    absolute path, no drive, no ``..``/``.``/empty part, no backslash. ``Path(root) /
+    "C:/x"`` on Windows (or ``/x`` anywhere) silently replaces the root instead."""
+    if not path or "\\" in path:
+        return False
+    win = PureWindowsPath(path)
+    if win.drive or win.root or PurePosixPath(path).is_absolute():
+        return False
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def unsafe_plan_paths(plan: ShipPlan) -> list[str]:
+    """What a receiver must refuse before writing anything: a plan name that is not one
+    folder name, or an item path outside its root. ``build_plan`` never makes either, so
+    one here is a sender bug or a plan that did not come from ``ship plan``."""
+    bad = [] if is_safe_relpath(plan.name) and "/" not in plan.name \
+        else [f"name {plan.name!r}"]
+    return bad + [item.path for item in plan.items if not is_safe_relpath(item.path)]
 
 
 # --------------------------------------------------------------------------- git

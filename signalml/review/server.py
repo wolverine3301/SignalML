@@ -68,7 +68,10 @@ class _Handler(BaseHTTPRequestHandler):
         if path not in ("/api/identity/labels", "/api/singers/labels"):
             self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:  # answer it, rather than drop the connection on a traceback
+            length = 0
         if not 0 < length <= MAX_BODY_BYTES:
             self._json(HTTPStatus.BAD_REQUEST, {"error": "empty or oversized body"})
             return

@@ -10,14 +10,20 @@ import numpy as np
 from ..config import SpectrogramConfig
 
 
-def mels_from_chunks(chunks: Sequence[np.ndarray], cfg: SpectrogramConfig) -> list[np.ndarray]:
+def mels_from_chunks(chunks: Sequence[np.ndarray], cfg: SpectrogramConfig, *,
+                     sr: int) -> list[np.ndarray]:
+    """Mel spectrograms of audio at ``sr`` (the active profile's rate). Without it
+    librosa builds its filterbank for 22.05 kHz - the hardcoded-rate bug class - and at
+    44.1 kHz every band sits an octave off."""
     return [
         librosa.feature.melspectrogram(
             y=x,
+            sr=sr,
             n_fft=cfg.n_fft,
             hop_length=cfg.hop_length,
             win_length=cfg.win_length,
             n_mels=cfg.n_mels,
+            fmax=cfg.fmax,
         )
         for x in chunks
     ]

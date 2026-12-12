@@ -33,6 +33,7 @@ from .plan import (
     ShipItem,
     ShipPlan,
     stage_dir,
+    unsafe_plan_paths,
 )
 
 CHUNK = 1 << 20
@@ -218,6 +219,10 @@ def pull(
     data_root = Path(data_root)
     base_url = base_url.rstrip("/")
     plan = fetch_plan(base_url)
+    bad = unsafe_plan_paths(plan)
+    if bad:  # the served plan names where its bytes land: check it before writing any
+        raise ValueError(f"refusing the served plan: {len(bad)} path(s) outside the data "
+                         f"root or not plain relative posix, e.g. {bad[:3]}")
     stage = stage_dir(data_root, plan.name)
     incoming = stage / "incoming"
     stage.mkdir(parents=True, exist_ok=True)

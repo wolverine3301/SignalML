@@ -78,7 +78,10 @@ class _Handler(BaseHTTPRequestHandler):
         spec = header[len("bytes="):].split(",")[0].strip()
         start_s, _, end_s = spec.partition("-")
         try:
-            start = int(start_s) if start_s else 0
+            if not start_s:  # suffix range: the last N bytes, not the first N + 1
+                n = int(end_s)
+                return (max(0, size - n), size - 1) if n > 0 and size else None
+            start = int(start_s)
             end = int(end_s) if end_s else size - 1
         except ValueError:
             return None

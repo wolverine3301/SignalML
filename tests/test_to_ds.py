@@ -82,6 +82,22 @@ def test_inner_rest_and_sliver():
     assert abs(durs[1] - 0.52) < 1e-6 and abs(durs[3] - 0.2) < 1e-6
 
 
+def test_a_gap_before_a_slur_is_held_not_rested():
+    """A slur continues the previous vowel; a rest between them handed the slurred
+    note to SP (sung as silence). A melisma typed with articulation gaps holds through."""
+    s = Score(bpm=100, phone_set="mfa_ipa/en_v1", notes=[
+        _n(1.0, 1.5, 60, "oh", ["ow"]),
+        _n(1.6, 2.0, 62, "oh", [], slur=True),  # 100 ms gap: a rest note before the fix
+        _n(2.0, 2.4, 64, "me", ["m", "iː"]),
+    ])
+    seg = score_to_ds(s, pad_sec=0.5)[0]
+    notes, durs, slurs, _ = _check(seg)
+    assert notes == ["rest", "C4", "D4", "E4", "rest"]
+    assert slurs == ["0", "0", "1", "0", "0"]
+    assert abs(durs[1] - 0.6) < 1e-6  # the gap is held as the vowel
+    assert seg["ph_seq"] == "SP ow m iː SP"
+
+
 def test_cli_writes_ds(tmp_path):
     src = save_score(_score(), tmp_path / "song.json")
     assert main(["score", "to-ds", str(src)]) == 0

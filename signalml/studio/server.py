@@ -168,6 +168,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
+            length = -1
+        if length < 0:  # rfile.read(-1) would block on a kept-alive socket, unbounded
             self._error(HTTPStatus.BAD_REQUEST, "bad Content-Length")
             return None
         if length > MAX_BODY_BYTES:

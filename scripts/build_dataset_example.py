@@ -22,6 +22,7 @@ def main():
     audio_cfg = profile.audio_config()
     spec_cfg = profile.spectrogram_config()
 
+    sr = audio_cfg.sample_rate
     raw = Path("data/raw")
     out = Path("data/processed")
     out.mkdir(parents=True, exist_ok=True)
@@ -34,28 +35,27 @@ def main():
     )
 
     # Save MELs for base classes
-    voice_mels = mels_from_chunks(flatten_class_dict(voice), spec_cfg)
+    voice_mels = mels_from_chunks(flatten_class_dict(voice), spec_cfg, sr=sr)
     save_npz_arrays(out / "voice_mels", voice_mels)
 
-    singing_mels = mels_from_chunks(flatten_class_dict(singing), spec_cfg)
+    singing_mels = mels_from_chunks(flatten_class_dict(singing), spec_cfg, sr=sr)
     save_npz_arrays(out / "singing_mels", singing_mels)
 
     # Masking datasets
-    sr = audio_cfg.sample_rate
     voice_vehicle = generate_masking_dataset(voice, vehicle, label="voiceVehicle", sr=sr, rng=rng)
-    voice_vehicle_mels = mels_from_chunks(flatten_class_dict(voice_vehicle), spec_cfg)
+    voice_vehicle_mels = mels_from_chunks(flatten_class_dict(voice_vehicle), spec_cfg, sr=sr)
     save_npz_arrays(out / "voiceVehicle_mels", voice_vehicle_mels)
 
     voice_music = generate_masking_dataset(voice, music, label="voiceMusic", sr=sr, rng=rng)
-    voice_music_mels = mels_from_chunks(flatten_class_dict(voice_music), spec_cfg)
+    voice_music_mels = mels_from_chunks(flatten_class_dict(voice_music), spec_cfg, sr=sr)
     save_npz_arrays(out / "voiceMusic_mels", voice_music_mels)
 
     sing_vehicle = generate_masking_dataset(singing, vehicle, label="singVehicle", sr=sr, rng=rng)
-    sing_vehicle_mels = mels_from_chunks(flatten_class_dict(sing_vehicle), spec_cfg)
+    sing_vehicle_mels = mels_from_chunks(flatten_class_dict(sing_vehicle), spec_cfg, sr=sr)
     save_npz_arrays(out / "singVehicle_mels", sing_vehicle_mels)
 
     sing_music = generate_masking_dataset(singing, music, label="singMusic", sr=sr, rng=rng)
-    sing_music_mels = mels_from_chunks(flatten_class_dict(sing_music), spec_cfg)
+    sing_music_mels = mels_from_chunks(flatten_class_dict(sing_music), spec_cfg, sr=sr)
     save_npz_arrays(out / "singMusic_mels", sing_music_mels)
 
 

@@ -495,6 +495,26 @@ def test_server_errors(server):
     assert queue.value.code == 501, "the queue is shaped but lands with P8"
 
 
+@pytest.mark.parametrize("length", ["-1", "twelve"])
+def test_server_refuses_a_bad_content_length(server, length):
+    """A negative length was read as rfile.read(-1): an unbounded read that blocks the
+    handler until the client hangs up, past the body-size cap."""
+    import http.client
+
+    _, base = server
+    host, port = base.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    try:
+        conn.putrequest("POST", "/api/segments/plan")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", length)
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 400 and b"Content-Length" in resp.read()
+    finally:
+        conn.close()
+
+
 def test_server_variance_round_trip(server, cached_render):
     _, base = server
     _, record = cached_render

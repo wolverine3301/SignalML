@@ -285,6 +285,54 @@ class TestServerSurface:
         finally:
             httpd.shutdown()
 
+    def test_ranges_follow_the_http_spec(self, sender, tmp_path):
+        plan = planmod.build_plan(sender, what="dataset", dataset_name="t1",
+                                  with_code=False, progress=False)
+        item = next(i for i in plan.items if i.path.endswith("sng_0001_000.wav"))
+        data = (sender / item.path).read_bytes()
+        httpd, url = start_server(plan, sender, tmp_path)
+        got = {}
+        try:
+            for spec in ("bytes=-10", "bytes=100-", "bytes=5-9"):
+                req = urllib.request.Request(f"{url}/blob/{item.key}",
+                                             headers={"Range": spec})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    got[spec] = (resp.status, resp.read())
+        finally:
+            httpd.shutdown()
+        assert got["bytes=-10"] == (206, data[-10:])  # a suffix: the LAST ten bytes
+        assert got["bytes=100-"] == (206, data[100:])
+        assert got["bytes=5-9"] == (206, data[5:10])
+
+    def test_receiver_refuses_paths_outside_its_roots(self, sender, tmp_path):
+        """The served plan says where its bytes land; a path that leaves the data root
+        (or a plan name that leaves ship/) is refused before anything is written."""
+        plan = planmod.build_plan(sender, what="dataset", dataset_name="t1",
+                                  with_code=False, progress=False)
+        rig = tmp_path / "rig"
+        for bad in (
+            plan.model_copy(update={"items": [plan.items[0].model_copy(
+                update={"path": "../../escaped.txt"})]}),
+            plan.model_copy(update={"name": "../../escaped"}),
+        ):
+            httpd, url = start_server(bad, sender, tmp_path)
+            try:
+                with pytest.raises(ValueError, match="refusing"):
+                    client.pull(url, data_root=rig, apply_code=False, progress=False)
+            finally:
+                httpd.shutdown()
+        assert not rig.exists() and not (tmp_path / "escaped.txt").exists()
+        assert planmod.unsafe_plan_paths(plan) == []
+
+    @pytest.mark.parametrize("path,ok", [
+        ("datasets/t1/alice-en/wavs/a.wav", True), ("RAW/b1/nova reyes/x.wav", True),
+        (".ship/signalml.bundle", True), ("../x", False), ("a/../../x", False),
+        ("/etc/passwd", False), ("C:/Windows/x", False), ("C:x", False),
+        ("a\\b", False), ("a//b", False), ("./a", False), ("", False),
+    ])
+    def test_safe_relpath(self, path, ok):
+        assert planmod.is_safe_relpath(path) is ok
+
     def test_ping_describes_the_shipment(self, sender, tmp_path):
         plan = planmod.build_plan(sender, what="dataset", dataset_name="t1",
                                   with_code=False, progress=False)

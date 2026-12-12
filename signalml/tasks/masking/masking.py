@@ -23,13 +23,12 @@ def generate_masking_dataset(
     sr: int,
     save_wavs: bool = False,
     wav_out_dir: str | None = None,
-    rng: random.Random | None = None,
+    rng: random.Random,
 ) -> dict[str, list[np.ndarray]]:
     """Mix each foreground sample with a random background sample.
 
     Returns ``{label: [mixed...]}``.
     """
-    rng = rng or random.Random()
     fg = [x for xs in class_dict_foreground.values() for x in xs]
     bg = [x for xs in class_dict_background.values() for x in xs]
 

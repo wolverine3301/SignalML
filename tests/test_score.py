@@ -174,6 +174,12 @@ class TestG2P:
         with pytest.raises(G2PError):
             g2p.pronounce("moonbeam")
 
+    def test_words_in_text_keeps_typographic_apostrophes_in_the_word(self):
+        from signalml.score.g2p import words_in_text
+
+        assert words_in_text("Don\u2019t you, don't you - Shine! shine 2 me") == \
+            ["don\u2019t", "you", "don't", "shine", "me"]
+
     def test_chain_prefers_first_backend(self, g2p):
         override = LexiconG2P(lexicon={"shine": [{"phones": ["s", "aj", "n"], "stress": 1}]})
         chain = ChainG2P(override, g2p)

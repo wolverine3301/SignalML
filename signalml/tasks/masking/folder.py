@@ -16,7 +16,7 @@ from tqdm import tqdm
 from ...audio.io import save_wav
 from ...audio.segment import chunk_audio_file
 from ...config import AudioConfig
-from .mixing import augment_with_pitch
+from .mixing import augment_with_pitch, require_rng
 
 _AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aiff", ".aif"}
 
@@ -36,8 +36,9 @@ def build_class_chunks(
     save_wavs: bool = False,
     rng: random.Random | None = None,
 ) -> dict[str, list[np.ndarray]]:
-    """Folder -> {filename: [chunks...]}."""
-    rng = rng or random.Random()
+    """Folder -> {filename: [chunks...]}. ``pitch_augment`` needs ``rng``."""
+    if pitch_augment:
+        rng = require_rng(rng, "pitch augmentation")
     files = iter_audio_files(raw_folder)
 
     out: dict[str, list[np.ndarray]] = {}

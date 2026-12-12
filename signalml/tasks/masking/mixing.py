@@ -12,15 +12,22 @@ import librosa
 import numpy as np
 
 
+def require_rng(rng: random.Random | None, what: str) -> random.Random:
+    """Every stochastic step takes an explicit seed (CLAUDE.md): an unseeded
+    ``random.Random()`` fallback made a masking set impossible to rebuild."""
+    if rng is None:
+        raise ValueError(f"{what} is random: pass rng=random.Random(<seed>)")
+    return rng
+
+
 def pitch_shift_random(
     wav: np.ndarray,
     sr: int,
     *,
     min_steps: int = -6,
     max_steps: int = 6,
-    rng: random.Random | None = None,
+    rng: random.Random,
 ) -> np.ndarray:
-    rng = rng or random.Random()
     steps = rng.randint(min_steps, max_steps)
     return librosa.effects.pitch_shift(wav, sr=sr, n_steps=steps)
 
@@ -39,7 +46,7 @@ def augment_with_pitch(
     """
     if not enabled:
         return list(chunks)
-    rng = rng or random.Random()
+    rng = require_rng(rng, "pitch augmentation")
     out: list[np.ndarray] = []
     for x in chunks:
         out.append(x)
@@ -56,10 +63,9 @@ def mix_aligned_subset(
     b: Sequence[np.ndarray],
     percent: float,
     *,
-    rng: random.Random | None = None,
+    rng: random.Random,
 ) -> list[np.ndarray]:
     """Mix a random subset of index-aligned chunk pairs."""
-    rng = rng or random.Random()
     n = min(len(a), len(b))
     k = int(n * percent)
     if k <= 0:
@@ -72,10 +78,9 @@ def mix_random_background(
     foreground: Sequence[np.ndarray],
     background: Sequence[np.ndarray],
     *,
-    rng: random.Random | None = None,
+    rng: random.Random,
 ) -> list[np.ndarray]:
     """Mix each foreground sample with a randomly chosen background sample."""
-    rng = rng or random.Random()
     if not background:
         raise ValueError("background is empty")
     out: list[np.ndarray] = []
@@ -90,10 +95,9 @@ def mix_mel_npz_roundtrip(
     mel_npz_b: str,
     *,
     percent: float,
-    rng: random.Random | None = None,
+    rng: random.Random,
 ) -> list[np.ndarray]:
     """Legacy-parity only: mel -> Griffin-Lim audio -> mix. Very lossy; avoid for new work."""
-    rng = rng or random.Random()
     data_a = np.load(mel_npz_a)
     data_b = np.load(mel_npz_b)
     a = [data_a[k] for k in data_a.files]
