@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+from pathlib import Path
 
 import pytest
 import soundfile as sf
@@ -817,3 +818,175 @@ class TestDereverbUse:
         s = build(root, recipe=recipe(name="dv", alignment_variant="phrase",
                                       dereverb={"enabled": True}))
         assert s.songs_used == [sid] and s.dereverb_missing == 1 and s.dereverb_phrases == 0
+
+    def test_audio_from_an_older_clean_falls_back_to_the_original(self, tmp_path, make_wav):
+        """De-reverbed audio of another length (or made from another clean) would be
+        spliced in at the wrong times: the song uses its original audio instead."""
+        import numpy as np
+
+        from signalml.stages.dereverb import OUT_NAME
+
+        root = tmp_path / "dr"
+        sid, sr = self._song(root, make_wav, keep_middle_hnr=16.0)
+        sdir = song_dir(root, sid)
+        y, _ = sf.read(str(sdir / "clean" / "vocals.wav"), dtype="float32")
+        sf.write(str(sdir / "clean" / OUT_NAME), np.full(len(y) - 50, 0.25, "float32"), sr)
+        r = recipe(name="dv", alignment_variant="phrase", dereverb={"enabled": True})
+        s = build(root, recipe=r)
+        assert (s.dereverb_missing, s.dereverb_phrases) == (1, 0)
+        sf.write(str(sdir / "clean" / OUT_NAME), np.full_like(y, 0.25), sr)
+        update_analysis(sdir, "dereverb", {"model": "stub", "clean_fingerprint": "older"})
+        s = build(root, recipe=r.model_copy(update={"name": "dv2"}))
+        assert (s.dereverb_missing, s.dereverb_phrases) == (1, 0)
+
+
+# ------------------------------------------------- review fixes (2026-12-12)
+
+
+class TestSegmentationRemembersGaps:
+    """An over-long run is split at its widest gap - and the remainder keeps its own
+    gaps for the next split. Forgetting them forced splits at sub-threshold joins,
+    whose padding labels the neighbouring sung phone as SP."""
+
+    CFG = SEG.model_copy(update={"max_clip_sec": 5.0, "min_clip_sec": 0.5,
+                                 "inner_sp_min_sec": 0.05, "pad_sec": 0.15})
+
+    @staticmethod
+    def _run(spans):
+        return [{"ph": "a", "start": s, "end": e, "word": f"w{i}"}
+                for i, (s, e) in enumerate(spans)]
+
+    def test_second_split_uses_a_gap_seen_before_the_first(self):
+        # joins: 0.3 (widest), 0.1, 0.2, 0.1, then 0.01 (not a usable gap)
+        phones = self._run([(0.0, 0.9), (1.2, 2.1), (2.2, 3.1), (3.3, 4.2),
+                            (4.3, 5.2), (5.21, 6.4)])
+        clips, _ = segment_phones(phones, self.CFG, audio_len_sec=8.0)
+        ends = [round(c.end - self.CFG.pad_sec, 2) for c in clips]
+        # the second split falls at the 0.2 s join (3.1 -> 3.3), never at the 0.01 s
+        # one before the last phone, which is where the old code force-split
+        assert 3.1 in ends and 5.2 not in ends
+
+    def test_a_remainder_still_too_long_is_split_again(self):
+        cfg = self.CFG.model_copy(update={"max_clip_sec": 3.0, "min_clip_sec": 0.3})
+        phones = self._run([(0.0, 0.5), (0.8, 1.3), (1.4, 1.9), (2.0, 2.5), (2.6, 4.5)])
+        clips, _ = segment_phones(phones, cfg, audio_len_sec=6.0)
+        spans = [c.end - c.start - 2 * cfg.pad_sec for c in clips]
+        assert all(s <= cfg.max_clip_sec + 1e-6 for s in spans), spans
+
+    def test_unchanged_when_one_split_suffices(self):
+        # one overflow, distinct joins: split at the widest (0.2 s), as before the fix
+        phones = self._run([(0.0, 0.9), (1.1, 2.0), (2.1, 3.0)])
+        cfg = self.CFG.model_copy(update={"max_clip_sec": 2.5})
+        clips, _ = segment_phones(phones, cfg, audio_len_sec=4.0)
+        assert [(round(c.start, 2), round(c.end, 2)) for c in clips] == [
+            (0.0, 1.05), (0.95, 3.15)]
+
+
+class TestStaleAlignments:
+    """An invalidated alignment never feeds a dataset, though its files stay on disk:
+    the main one by the manifest's aligned flag, a variant by its stale mark."""
+
+    def _phrase_song(self, root, make_wav):
+        sid = _ready_song(root, make_wav, phones=TestPhraseGate.TIGHT)
+        adir = song_dir(root, sid) / "align"
+        (adir / "phones.phrase.json").write_text(
+            (adir / "phones.json").read_text(encoding="utf-8"), encoding="utf-8")
+        update_analysis(adir.parent, "align.phrase", {"align_score": 0.95})
+        return sid
+
+    def test_stale_variant_is_skipped_until_realigned(self, tmp_path, make_wav):
+        from signalml.stages.common import mark_variants_stale
+
+        root = tmp_path / "dr"
+        sid = self._phrase_song(root, make_wav)
+        r = recipe(name="v", alignment_variant="phrase")
+        assert build(root, recipe=r).songs_used == [sid]
+        assert mark_variants_stale(song_dir(root, sid), "lyrics scrubbed") == ["align.phrase"]
+        assert mark_variants_stale(song_dir(root, sid), "again") == []  # already flagged
+        s = build(root, recipe=r, force=True)
+        assert s.songs_used == [] and "no current 'phrase' alignment" in s.skipped[sid]
+        # a re-alignment rewrites the section, which clears the flag
+        update_analysis(song_dir(root, sid), "align.phrase", {"align_score": 0.95})
+        assert build(root, recipe=r, force=True).songs_used == [sid]
+
+    def test_phrase_mode_main_alignment_needs_the_aligned_flag(self, tmp_path, make_wav):
+        root = tmp_path / "dr"
+        sid = _ready_song(root, make_wav, phones=TestPhraseGate.TIGHT)
+        update_analysis(song_dir(root, sid), "align", {"mode": "phrases", "align_score": 0.95})
+        r = recipe(name="m", alignment_variant="phrase")
+        assert build(root, recipe=r).songs_used == [sid]
+        m = Manifest.for_data_root(root)
+        rec = m.get(sid)
+        rec.status.aligned = False  # what lyrics --scrub and a re-trim do
+        m.upsert(rec)
+        m.save()
+        s = build(root, recipe=r, force=True)
+        assert s.songs_used == [] and "'phrase' alignment" in s.skipped[sid]
+
+
+class TestCorpusNames:
+    def test_untagged_records_can_be_scoped_by_the_name_the_card_prints(
+            self, tmp_path, make_wav):
+        root = tmp_path / "dr"
+        tagged = _ready_song(root, make_wav, singer="alice")
+        untagged = _ready_song(root, make_wav, singer="bob")
+        m = Manifest.for_data_root(root)
+        rec = m.get(tagged)
+        rec.meta.corpus = "vocalset"
+        m.upsert(rec)
+        m.save()
+        s = build(root, recipe=recipe(name="x", filters={"exclude_corpora": ["(untagged)"]}))
+        assert s.songs_used == [tagged]
+        assert s.skipped[untagged] == "corpus '(untagged)' excluded by recipe"
+        s = build(root, recipe=recipe(name="o", filters={"corpora": ["(untagged)"]}))
+        assert s.songs_used == [untagged]
+
+    def test_recipe_corpus_names_are_normalised_like_the_manifest(self, tmp_path, make_wav):
+        root = tmp_path / "dr"
+        sid = _ready_song(root, make_wav)
+        m = Manifest.for_data_root(root)
+        rec = m.get(sid)
+        rec.meta.corpus = "gtsinger"
+        m.upsert(rec)
+        m.save()
+        s = build(root, recipe=recipe(name="n", filters={"exclude_corpora": [" GTSinger "]}))
+        assert s.songs_used == [] and "excluded by recipe" in s.skipped[sid]
+
+
+class TestSpeakerNames:
+    def test_names_that_do_not_collide_are_unchanged(self):
+        from signalml.stages.dataset import speaker_names
+
+        assert speaker_names(["alice", "Bob Dylan"]) == {"alice": "alice",
+                                                         "Bob Dylan": "bob_dylan"}
+
+    def test_colliding_singers_get_their_own_folder_and_spk_id(self, tmp_path, make_wav):
+        root = tmp_path / "dr"
+        a = _ready_song(root, make_wav, singer="anna b")
+        b = _ready_song(root, make_wav, singer="anna-b")
+        s = build(root, recipe=recipe(name="c"))
+        assert sorted(s.songs_used) == sorted([a, b])
+        folders = sorted(p.name for p in s.out_dir.glob("*-en"))
+        assert len(folders) == 2 and all(f.startswith("anna_b_") for f in folders)
+        config = yaml.safe_load((s.out_dir / "config_acoustic.yaml").read_text(encoding="utf-8"))
+        assert sorted(d["spk_id"] for d in config["datasets"]) == [0, 1]
+        assert len({d["speaker"] for d in config["datasets"]}) == 2
+        for d in config["datasets"]:  # each folder holds only its own singer's clips
+            wavs = {p.stem.rsplit("_", 1)[0] for p in (s.out_dir / Path(
+                d["raw_data_dir"]).name / "wavs").glob("*.wav")}
+            assert len(wavs) == 1
+
+
+def test_variance_config_carries_the_whole_audio_contract(tmp_path, make_wav):
+    """`signalml train` checks the contract only when every key is there; a variance
+    config that copied four of them silently skipped the check."""
+    from signalml.train.runner import _profile_problems
+
+    out = TestVarianceConfig()._built(tmp_path, make_wav, notes=True)
+    config = yaml.safe_load(write_variance_config(out).path.read_text(encoding="utf-8"))
+    acoustic = yaml.safe_load((out / "config_acoustic.yaml").read_text(encoding="utf-8"))
+    for key in ("audio_sample_rate", "audio_num_mel_bins", "hop_size", "fft_size",
+                "win_size", "fmax", "mel_base"):
+        assert config[key] == acoustic[key], key
+    assert _profile_problems(config) == []
+    assert _profile_problems({**config, "audio_num_mel_bins": 80})  # now it can refuse

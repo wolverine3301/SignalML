@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..manifest import Manifest, ManifestRecord
+from ..manifest import Manifest, ManifestRecord, sha256_file
 from .align_chunks import HOP_SEC, frame_level_db, timed_words
 from .common import song_dir, update_analysis
 from .lyrics import ASR_NAME, ASR_PREFIX
@@ -371,12 +371,46 @@ def _song_voiced(sdir: Path) -> Callable[[float, float], float] | None:
     return voiced_fraction(y.mean(axis=1), sr)
 
 
-def load_resolution(sdir: Path) -> tuple[str, list[int]] | None:
-    """(resolved text, unsure line indices) if this song has been resolved."""
+def resolve_inputs(data_root: Path, rec: ManifestRecord) -> dict:
+    """What a resolution of this song is made from, as it is now: the lyrics text it
+    reads and the transcript it matches against (``None`` for a file that is missing).
+    A resolution records these; when either changes - lyrics fixed and re-imported,
+    ``lyrics --check`` re-run - it no longer describes the song."""
+    source = human_lyrics_source(data_root / rec.meta.lyrics_path)
+    asr = song_dir(data_root, rec.id) / "lyrics" / ASR_NAME
+    return {"source": source.relative_to(data_root).as_posix(),
+            "source_sha256": sha256_file(source) if source.exists() else None,
+            "asr_sha256": sha256_file(asr) if asr.exists() else None}
+
+
+class StaleResolutionError(RuntimeError):
+    """The lyrics or the transcript changed after ``lyrics --resolve`` ran."""
+
+
+def _recorded_inputs(meta: Path) -> dict | None:
+    try:
+        return json.loads(meta.read_text(encoding="utf-8")).get("inputs")
+    except (OSError, ValueError):
+        return None
+
+
+def load_resolution(sdir: Path, inputs: dict | None = None) -> tuple[str, list[int]] | None:
+    """(resolved text, unsure line indices) if this song has been resolved.
+
+    Given ``inputs`` (``resolve_inputs`` now), a resolution made from other lyrics or
+    another transcript raises ``StaleResolutionError``: aligning it would label the
+    audio with text the song no longer has. One written before its inputs were
+    recorded cannot be checked and is taken as current.
+    """
     txt, meta = sdir / "lyrics" / RESOLVED_NAME, sdir / "lyrics" / RESOLVE_JSON
     if not (txt.exists() and meta.exists()):
         return None
     data = json.loads(meta.read_text(encoding="utf-8"))
+    recorded = data.get("inputs")
+    if inputs is not None and recorded is not None and recorded != inputs:
+        raise StaleResolutionError(
+            "lyrics or lyrics/asr.json changed since `signalml lyrics --resolve`: "
+            "run it again (it redoes changed songs)")
     return txt.read_text(encoding="utf-8"), list(data.get("unsure_lines", []))
 
 
@@ -395,7 +429,10 @@ def _wants_resolve(rec: ManifestRecord, data_root: Path, force: bool) -> bool:
     lyr = song_dir(data_root, rec.id) / "lyrics"
     if not (lyr / ASR_NAME).exists():
         return False
-    return force or not (lyr / RESOLVE_JSON).exists()
+    if force or not (lyr / RESOLVE_JSON).exists():
+        return True
+    recorded = _recorded_inputs(lyr / RESOLVE_JSON)
+    return recorded is not None and recorded != resolve_inputs(data_root, rec)
 
 
 def run_resolve(data_root: str | Path, *, ids: list[str] | None = None,
@@ -413,6 +450,7 @@ def run_resolve(data_root: str | Path, *, ids: list[str] | None = None,
             continue
         try:
             sdir = song_dir(data_root, rec.id)
+            inputs = resolve_inputs(data_root, rec)  # before reading: what is resolved
             asr = json.loads((sdir / "lyrics" / ASR_NAME).read_text(encoding="utf-8"))
             if "error" in asr:
                 raise RuntimeError(f"asr.json holds an error: {asr['error']}")
@@ -426,7 +464,7 @@ def run_resolve(data_root: str | Path, *, ids: list[str] | None = None,
             (sdir / "lyrics" / RESOLVED_NAME).write_text(res.text + "\n", encoding="utf-8")
             (sdir / "lyrics" / RESOLVE_JSON).write_text(json.dumps({
                 "version": RESOLVE_VERSION,
-                "source": source.relative_to(data_root).as_posix(),
+                "source": source.relative_to(data_root).as_posix(), "inputs": inputs,
                 "asr_model": asr.get("model"), "agreement": res.agreement,
                 "unsure_lines": res.unsure_lines, "counts": res.counts(),
                 "lines": res.lines, "groups": res.groups,

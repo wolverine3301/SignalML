@@ -71,10 +71,13 @@ def chunked_apply(audio: np.ndarray, fn: ChunkFn, chunk: int, overlap: int = 2,
     padded = length > 2 * border and border > 0
     x = np.pad(audio, ((0, 0), (border, border)), mode="reflect") if padded else audio
     total = x.shape[1]
-    fade = max(1, chunk // 10)
+    # fades only where chunks overlap: with overlap 1 they abut, and a fade there is
+    # divided back out by itself - except at its zero ends, which drop two samples a seam
+    fade = max(1, chunk // 10) if step < chunk else 0
     window = np.ones(chunk, dtype=np.float32)
-    window[:fade] = np.linspace(0.0, 1.0, fade, dtype=np.float32)
-    window[-fade:] = np.linspace(1.0, 0.0, fade, dtype=np.float32)
+    if fade:
+        window[:fade] = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        window[-fade:] = np.linspace(1.0, 0.0, fade, dtype=np.float32)
 
     result = np.zeros_like(x)
     weight = np.zeros(total, dtype=np.float32)
@@ -93,9 +96,9 @@ def chunked_apply(audio: np.ndarray, fn: ChunkFn, chunk: int, overlap: int = 2,
         out = np.asarray(fn(np.stack(parts)), dtype=np.float32)
         for i, n, y in zip(group, lengths, out):
             w = window.copy()
-            if i == 0:
+            if fade and i == 0:
                 w[:fade] = 1.0
-            if i + step >= total:
+            if fade and i + step >= total:
                 w[-fade:] = 1.0
             result[:, i:i + n] += y[:, :n] * w[:n]
             weight[i:i + n] += w[:n]

@@ -109,7 +109,14 @@ def _f0_torchcrepe(y, sr, profile: AudioProfile, cfg: FeaturesConfig):
     f0 = f0[0].numpy().astype(np.float32)
     voiced = periodicity[0].numpy() > 0.5
     f0[~voiced] = 0.0
-    return f0, voiced
+    # crepe's frames are hop16 / 16 kHz apart and the profile's hop_length / sr - close,
+    # not equal (186 vs 185.76 samples at 16 kHz, either profile), so frame-for-frame F0
+    # drifts ~0.3 s behind the mel over a four-minute song. Take the crepe frame nearest
+    # each profile frame instead.
+    n_out = 1 + len(y) // profile.hop_length
+    idx = np.rint(np.arange(n_out) * (profile.hop_length / sr) * (crepe_sr / hop16))
+    idx = np.clip(idx.astype(int), 0, len(f0) - 1)
+    return f0[idx], voiced[idx]
 
 
 def _compute_f0(y, sr, profile, cfg) -> tuple[np.ndarray, np.ndarray]:

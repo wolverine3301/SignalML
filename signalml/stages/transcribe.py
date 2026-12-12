@@ -125,6 +125,9 @@ class CommandTranscriber:
                 "SOME and GAME invocations), or pass an explicit backend"
             )
         out = work_dir / self.cfg.output_name
+        # the work dir outlives a run: a note file left by the last one must not pass
+        # for this run's output when the tool exits 0 without writing one
+        out.unlink(missing_ok=True)
         argv = [part.format(wav=str(wav), out=str(out)) for part in self.cfg.command]
         proc = self._runner(argv, capture_output=True, text=True, encoding="utf-8",
                             errors="replace", timeout=self.cfg.timeout_sec,

@@ -40,9 +40,9 @@ from .align_chunks import (
     utterance_health,
     utterances_textgrid,
 )
-from .common import song_dir, update_analysis
+from .common import song_dir, update_analysis, variant_is_stale
 from .lyrics import ASR_NAME
-from .lyrics_resolve import load_resolution, plain_lyrics
+from .lyrics_resolve import load_resolution, plain_lyrics, resolve_inputs
 
 Runner = Callable[[list[str]], object]
 
@@ -185,6 +185,13 @@ def _find_textgrid(out_dir: Path, song_id: str) -> Path | None:
     return None
 
 
+def _read_analysis(sdir: Path) -> dict:
+    try:
+        return loads((sdir / "analysis.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def _variant_suffix(variant: str | None) -> str:
     if variant is None:
         return ""
@@ -301,7 +308,9 @@ def align(
         if variant is None:
             ready = rec.status.cleaned and (force or not rec.status.aligned)
         else:
-            done = (song_dir(data_root, rec.id) / "align" / f"phones{suffix}.json").exists()
+            sdir = song_dir(data_root, rec.id)
+            done = (sdir / "align" / f"phones{suffix}.json").exists() \
+                and not variant_is_stale(_read_analysis(sdir), variant)
             ready = rec.status.cleaned and (force or not done)
         if not ready or rec.meta.language != cfg.language:
             summary.skipped.append(rec.id)
@@ -327,7 +336,8 @@ def align(
                 wav = sdir / "clean" / "vocals.wav"
                 if not wav.exists():
                     raise FileNotFoundError(f"clean vocal missing: {wav}")
-                resolution = load_resolution(sdir)
+                # raises when the lyrics or the transcript changed after it was made
+                resolution = load_resolution(sdir, resolve_inputs(data_root, rec))
                 if resolution is not None:
                     lyrics, unsure = resolution
                 else:
@@ -396,6 +406,11 @@ def align(
                         dumps(health, ensure_ascii=False, indent=1), encoding="utf-8")
                     extra.update(n_utterances=len(utts), lyrics_resolved=resolved,
                                  n_unsure_utterances=sum(h["unsure_lyrics"] for h in health))
+                else:
+                    # a phrase-mode alignment's phrase windows no longer describe these
+                    # phones: left in place, the phrase gate and the de-reverb verdicts
+                    # would keep reading them as if they did
+                    (align_dir / f"utterances{suffix}.json").unlink(missing_ok=True)
                 update_analysis(sdir, f"align{suffix}", {
                     "aligner": "mfa",
                     "acoustic_model": cfg.acoustic_model,

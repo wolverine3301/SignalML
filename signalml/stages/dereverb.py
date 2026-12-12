@@ -45,6 +45,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from ..config import CONFIGS_DIR
+from ..hashing import sha256_json
 from ..manifest import Manifest
 from .common import song_dir, update_analysis
 from .phrase_quality import HOP_SEC, WIN_SEC, _frame_db, measure_phrases
@@ -198,6 +199,45 @@ def is_current(verdicts: dict, utts: list[dict], model: str | None = None) -> bo
                     for p, u in zip(phrases, utts)))
 
 
+def clean_fingerprint(analysis: dict) -> str:
+    """What de-reverbed audio must still match to belong to ``clean/vocals.wav``: the
+    clean stage's own record of how it made the file - its profile, and the vocal stem's
+    stats (sample rate, loudness gain, silence map) - leaving out the date and timing
+    that change on every run. A re-clean at another profile, or with other settings,
+    changes it; re-running the same clean does not."""
+    clean = analysis.get("clean") or {}
+    return sha256_json({"profile": clean.get("profile"),
+                        "vocals": (clean.get("stems") or {}).get("vocals")})
+
+
+def audio_is_current(sdir: Path, analysis: dict | None = None) -> bool:
+    """True when ``clean/vocals.dereverb.wav`` was made from the clean vocal as it is now.
+
+    It replaces the clean vocal sample for sample, so a stale one is not merely worse
+    audio: after a re-clean at another profile it is at another rate, and the dataset
+    would splice it in at the wrong times. Audio made before the fingerprint was
+    recorded is held to the weaker test it can still pass: same rate, same length.
+    """
+    out, clean = sdir / "clean" / OUT_NAME, sdir / "clean" / "vocals.wav"
+    if not (out.exists() and clean.exists()):
+        return False
+    if analysis is None:
+        try:
+            analysis = json.loads((sdir / "analysis.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            analysis = {}
+    recorded = (analysis.get("dereverb") or {}).get("clean_fingerprint")
+    if recorded is not None:
+        return recorded == clean_fingerprint(analysis)
+    import soundfile as sf
+
+    try:
+        a, b = sf.info(str(clean)), sf.info(str(out))
+    except RuntimeError:
+        return False
+    return a.samplerate == b.samplerate and a.frames == b.frames
+
+
 def load_verdicts(align_dir: Path, utterances_name: str, utts: list[dict],
                   model: str | None = None) -> list[dict] | None:
     """This alignment's verdicts, or None when missing or stale (re-aligned, re-run)."""
@@ -303,10 +343,13 @@ def dereverb_songs(
         try:
             analysis = json.loads((sdir / "analysis.json").read_text(encoding="utf-8")) \
                 if (sdir / "analysis.json").exists() else {}
-            done = (analysis.get("dereverb") or {}).get("model") == config.model
+            # made by this model, from the clean vocal as it is now (a re-clean leaves
+            # the old de-reverbed file behind)
+            done = ((analysis.get("dereverb") or {}).get("model") == config.model
+                    and audio_is_current(sdir, analysis))
             orig = derev = None
             sr = None
-            if force or not (out.exists() and done):
+            if force or not done:
                 if limit is not None and made >= limit:
                     return summary
                 if backend is None:
@@ -333,6 +376,7 @@ def dereverb_songs(
                     **info, "model": config.model, "version": DEREVERB_VERSION,
                     "source": source, "gain": round(gain, 6),
                     "stem_residual_db": resid_db, "output": f"clean/{OUT_NAME}",
+                    "clean_fingerprint": clean_fingerprint(analysis),
                     "seconds": round(len(orig) / sr, 2),
                     "elapsed_sec": round((_dt.datetime.now() - started).total_seconds(), 2),
                     "date": _dt.date.today().isoformat(),

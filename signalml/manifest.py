@@ -196,11 +196,17 @@ class Manifest:
         return out
 
     def next_id(self, prefix: str = "sng") -> str:
+        """One past the highest id in use, and past any ``songs/<id>/`` folder still on
+        disk: a record removed by hand leaves its stage outputs there (transcript,
+        verdicts, analysis sections), and a new song given that id would inherit them."""
         top = 0
         for rid in self._records:
             head, _, num = rid.rpartition("_")
             if head == prefix and num.isdigit():
                 top = max(top, int(num))
+        songs = self.path.parent / "songs"
+        while (songs / f"{prefix}_{top + 1:04d}").exists():
+            top += 1
         return f"{prefix}_{top + 1:04d}"
 
     # -- mutation --------------------------------------------------------

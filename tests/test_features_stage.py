@@ -80,6 +80,40 @@ class TestExtract:
         assert np.median(voiced_f0) == pytest.approx(220.0, abs=10.0)
 
 
+def test_torchcrepe_f0_lands_on_the_profiles_frame_times(monkeypatch):
+    """crepe hops 186 samples at 16 kHz, the profile 185.76: read frame for frame, F0
+    drifted behind the mel (~3 frames a minute). A fake crepe whose F0 encodes its own
+    frame time shows each profile frame gets the F0 of its own time."""
+    import sys
+    import types
+
+    class _T:  # just enough of a torch tensor
+        def __init__(self, a):
+            self.a = np.asarray(a)
+
+        def __getitem__(self, i):
+            return _T(self.a[i])
+
+        def numpy(self):
+            return self.a
+
+    def predict(audio, sr, hop_length, **kw):
+        n = 1 + audio.a.shape[-1] // hop_length
+        t = np.arange(n) * hop_length / sr
+        return _T((100.0 + 10.0 * t)[None]), _T(np.ones((1, n)))
+
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(from_numpy=_T))
+    monkeypatch.setitem(sys.modules, "torchcrepe", types.SimpleNamespace(predict=predict))
+    from signalml.stages.features import _f0_torchcrepe
+
+    y = np.zeros(240 * SR, dtype=np.float32)  # four minutes
+    f0, voiced = _f0_torchcrepe(y, SR, DEV, FeaturesConfig(f0_method="torchcrepe"))
+    t = np.arange(len(f0)) * DEV.hop_length / SR
+    assert len(f0) == 1 + len(y) // DEV.hop_length and voiced.all()
+    # within half a crepe frame (5.8 ms = 0.06 Hz here) everywhere, never drifting
+    assert np.abs(f0 - (100.0 + 10.0 * t)).max() < 0.07
+
+
 def test_estimate_key_c_major_triad():
     y = _sine(3.0, 261.63, 0.2) + _sine(3.0, 329.63, 0.2) + _sine(3.0, 392.0, 0.2)
     assert estimate_key(y.astype(np.float32), SR) == "C:major"

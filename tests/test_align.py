@@ -15,7 +15,7 @@ from praatio import textgrid as praatio_tg
 
 from signalml.manifest import Manifest, scan_directory
 from signalml.stages.align import AlignConfig, align, load_align_config, textgrid_to_phones
-from signalml.stages.common import song_dir, update_analysis
+from signalml.stages.common import mark_variants_stale, song_dir, update_analysis
 
 WORDS = [(0.1, 0.6, "shine")]
 PHONES = [(0.1, 0.25, "ʃ"), (0.25, 0.45, "aj"), (0.45, 0.6, "n")]
@@ -189,6 +189,33 @@ class TestPhraseVariant:
         assert analysis["align"]["n_phones"] == 3  # canonical section untouched
         # idempotent per variant file, not per manifest status
         assert align(data_root, runner=runner, phrases=True, variant="phrase").aligned == []
+
+    def test_stale_variant_is_redone(self, data_root):
+        """A variant never touches the manifest, so its own section says it is stale
+        (lyrics scrubbed, audio re-trimmed) - and the next run redoes it."""
+        self._asr(data_root)
+        sdir = song_dir(data_root, "sng_0001")
+        align(data_root, runner=fake_mfa_runner, phrases=True, variant="phrase")
+        assert mark_variants_stale(sdir, "lyrics scrubbed") == ["align.phrase"]
+        assert mark_variants_stale(sdir, "again") == []  # already flagged
+        s = align(data_root, runner=fake_mfa_runner, phrases=True, variant="phrase")
+        assert s.aligned == ["sng_0001"]
+        analysis = json.loads((sdir / "analysis.json").read_text(encoding="utf-8"))
+        assert "stale" not in analysis["align.phrase"]  # rewritten: current again
+        assert align(data_root, runner=fake_mfa_runner, phrases=True,
+                     variant="phrase").aligned == []
+
+    def test_whole_song_realign_drops_the_phrase_windows(self, data_root):
+        """Phrase windows describe the phones they were aligned with; a whole-song
+        re-align must not leave them for the phrase gate and the de-reverb verdicts."""
+        self._asr(data_root)
+        adir = song_dir(data_root, "sng_0001") / "align"
+        align(data_root, runner=fake_mfa_runner, phrases=True)
+        assert (adir / "utterances.json").exists()
+        assert align(data_root, runner=fake_mfa_runner, force=True).aligned == ["sng_0001"]
+        assert not (adir / "utterances.json").exists()
+        analysis = json.loads((adir.parent / "analysis.json").read_text(encoding="utf-8"))
+        assert analysis["align"]["mode"] == "whole_song"
 
     def test_phrases_without_asr_fail_loudly(self, data_root):
         s = align(data_root, runner=fake_mfa_runner, phrases=True, variant="phrase")

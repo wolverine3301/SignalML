@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 from signalml.ingest.batch import import_batch, tidy_lyrics
 from signalml.manifest import Manifest
+from signalml.stages.common import song_dir, update_analysis
 
 
 def _copy(src, dst, end=None):
@@ -75,6 +78,8 @@ def test_cut_note_trims_audio_and_leaves_the_lyrics(tmp_path, make_wav):
     m = Manifest.for_data_root(root)
     m.upsert(rec)
     m.save()
+    sdir = song_dir(root, rec.id)
+    update_analysis(sdir, "align.phrase", {"mode": "phrases"})  # timed on the old cut
 
     (song / "lyrics.txt").write_text("hold the light\nnote: cut audio after 0:01\n",
                                      encoding="utf-8")
@@ -82,6 +87,8 @@ def test_cut_note_trims_audio_and_leaves_the_lyrics(tmp_path, make_wav):
     assert len(s.retrimmed) == 1 and s.new_records == []
     (rec,) = Manifest.for_data_root(root).records          # same record, new audio
     assert abs(rec.file.duration_sec - 1.0) < 0.01 and rec.status.separated is False
+    analysis = json.loads((sdir / "analysis.json").read_text(encoding="utf-8"))
+    assert analysis["align.phrase"]["stale"] == "source audio re-trimmed"
     lyrics = root / "RAW" / "b1" / "nova reyes" / "Harbor" / "lyrics.txt"
     assert lyrics.read_text(encoding="utf-8") == "hold the light\n"
 

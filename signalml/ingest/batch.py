@@ -171,6 +171,7 @@ def _refresh_records(data_root: Path, wavs: list[Path]) -> None:
     """A re-trimmed file keeps its record: new checksum and duration, and the stage
     flags reset so separate/clean/align redo it (their outputs were for the old audio)."""
     from ..manifest import Manifest, probe_audio, sha256_file
+    from ..stages.common import mark_variants_stale, song_dir
 
     manifest = Manifest.for_data_root(data_root)
     by_path = {r.file.path: r for r in manifest.records}
@@ -183,5 +184,8 @@ def _refresh_records(data_root: Path, wavs: list[Path]) -> None:
         for flag in ("separated", "cleaned", "aligned", "featurized", "transcribed"):
             setattr(rec.status, flag, False)
         rec.quality.align_score = None
+        # variant alignments are not under the aligned flag; their phone times belong
+        # to the old cut of the audio
+        mark_variants_stale(song_dir(data_root, rec.id), "source audio re-trimmed")
         manifest.upsert(rec)
     manifest.save()

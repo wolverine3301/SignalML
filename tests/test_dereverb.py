@@ -18,6 +18,7 @@ from signalml.stages.dereverb import (
     DEREVERB_VERSION,
     OUT_NAME,
     DereverbConfig,
+    audio_is_current,
     compose,
     dereverb_name,
     dereverb_songs,
@@ -60,9 +61,12 @@ def _reverb(y: np.ndarray, rt60: float = 1.2, wet: float = 0.6) -> np.ndarray:
 
 @pytest.mark.parametrize("length", [9_000, 50_000, 123_457])
 @pytest.mark.parametrize("batch", [1, 3])
-def test_chunked_apply_reassembles_exactly(length, batch):
+@pytest.mark.parametrize("overlap", [1, 2])
+def test_chunked_apply_reassembles_exactly(length, batch, overlap):
+    """overlap 1 (chunks abut, as an MSST config may ask) once zeroed two samples at
+    every seam: the fades were divided back out except at their zero ends."""
     x = np.random.default_rng(1).standard_normal((2, length)).astype(np.float32)
-    out = chunked_apply(x, lambda b: b, chunk=8_000, overlap=2, batch_size=batch)
+    out = chunked_apply(x, lambda b: b, chunk=8_000, overlap=overlap, batch_size=batch)
     assert out.shape == x.shape
     np.testing.assert_allclose(out, x, atol=1e-5)
     half = chunked_apply(x, lambda b: 0.5 * b, chunk=8_000, overlap=4, batch_size=batch)
@@ -212,6 +216,43 @@ def test_stage_scope_outputs_and_idempotence(tmp_path, make_wav):
     assert other.processed == [sep] and stub.calls == 2
     assert dereverb_songs(root, config=cfg, backend=(stub, {}), force=True,
                           limit=0).processed == []  # limit caps remade audio
+
+
+def test_stage_remakes_audio_made_from_an_older_clean(tmp_path, make_wav):
+    """The de-reverbed file replaces the clean vocal sample for sample: one made from
+    an earlier clean is remade, not kept because the model name still matches."""
+    root = tmp_path / "dr"
+    sid = _song(root, make_wav, "wet", "separated")
+    sdir = song_dir(root, sid)
+    stub, cfg = _Stub(), DereverbConfig(model="stub-1")
+    dereverb_songs(root, config=cfg, backend=(stub, {}))
+    assert stub.calls == 1 and audio_is_current(sdir)
+    # the same clean re-run (its date and timing change, its record does not)
+    update_analysis(sdir, "clean", {"profile": "dev", "date": "2099-01-01"})
+    assert dereverb_songs(root, config=cfg, backend=(stub, {})).processed == []
+    # a re-clean with other settings
+    update_analysis(sdir, "clean", {"profile": "dev", "stems": {"vocals": {"gain_db": -2}}})
+    assert not audio_is_current(sdir)
+    s = dereverb_songs(root, config=cfg, backend=(stub, {}))
+    assert s.processed == [sid] and stub.calls == 2 and audio_is_current(sdir)
+
+
+def test_audio_without_a_fingerprint_is_held_to_rate_and_length(tmp_path, make_wav):
+    root = tmp_path / "dr"
+    sid = _song(root, make_wav, "wet", "separated")
+    sdir = song_dir(root, sid)
+    stub, cfg = _Stub(), DereverbConfig(model="stub-1")
+    dereverb_songs(root, config=cfg, backend=(stub, {}))
+    info = json.loads((sdir / "analysis.json").read_text(encoding="utf-8"))["dereverb"]
+    del info["clean_fingerprint"]  # made before the fingerprint was recorded
+    update_analysis(sdir, "dereverb", info)
+    assert audio_is_current(sdir)
+    assert dereverb_songs(root, config=cfg, backend=(stub, {})).processed == []
+    out, sr = sf.read(str(sdir / "clean" / OUT_NAME), dtype="float32")
+    sf.write(str(sdir / "clean" / OUT_NAME), out[:-100], sr)  # not this clean's length
+    assert not audio_is_current(sdir)
+    assert dereverb_songs(root, config=cfg, backend=(stub, {})).processed == [sid]
+    assert not audio_is_current(song_dir(root, "missing"))
 
 
 def test_stage_never_loads_a_model_with_nothing_to_do(tmp_path, make_wav):

@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import csv
 import datetime as _dt
+import hashlib
 import json
 import re
 import shutil
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,9 +38,10 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 
 from ..config import CONFIGS_DIR, active_profile
-from ..manifest import Manifest, ManifestRecord
-from .common import song_dir
+from ..manifest import Manifest, ManifestRecord, _normalize_corpus
+from .common import song_dir, variant_is_stale
 from .dereverb import OUT_NAME as DEREVERB_WAV
+from .dereverb import audio_is_current as dereverb_audio_is_current
 from .dereverb import compose as compose_dereverb
 from .dereverb import load_verdicts as load_dereverb_verdicts
 from .phrase_quality import load_quality, quality_name
@@ -46,6 +49,7 @@ from .phrase_quality import load_quality, quality_name
 SP = "SP"  # silence token (DiffSinger global phoneme)
 AP = "AP"  # aspiration token (reserved; we do not detect breaths yet)
 PH_NUM_PHONE_SET = "mfa_ipa/en_v1"  # nucleus inventory for ph_num_mode: vowel_onset
+UNTAGGED = "(untagged)"  # how a record with no corpus tag reads in recipes and cards
 
 
 class DatasetFilters(BaseModel):
@@ -54,7 +58,9 @@ class DatasetFilters(BaseModel):
     gender: str | None = "F"
     # corpus scoping: [] = every corpus. `corpora` whitelists (one corpus, or a
     # combination); `exclude_corpora` blacklists (e.g. drop non-commercial sources
-    # from a run that has to ship). Untagged records read as "(untagged)".
+    # from a run that has to ship). Untagged records read as "(untagged)" - in both
+    # lists, so `exclude_corpora: ["(untagged)"]` keeps unknown-source audio out.
+    # Names are normalised like the manifest's corpus tags (case, spaces).
     corpora: list[str] = []
     exclude_corpora: list[str] = []
     min_align_score: float = 0.8
@@ -285,7 +291,8 @@ class BuildSummary:
     gated_sec: float = 0.0
     dereverb_songs: int = 0      # songs composed from de-reverbed phrases
     dereverb_phrases: int = 0    # phrases taken from the de-reverbed audio
-    dereverb_missing: int = 0    # in scope but no current verdicts: original audio used
+    dereverb_missing: int = 0    # in scope but no current verdicts, or the de-reverbed
+    #                              audio is stale (re-cleaned since): original audio used
 
 
 @dataclass(frozen=True)
@@ -321,9 +328,10 @@ def segment_phones(
     """Cut aligned phones into training clips at silence gaps.
 
     Greedy: a gap >= split_gap_sec always splits; exceeding max_clip_sec splits at
-    the best inner gap seen so far (>= inner_sp_min_sec), or force-splits at the
-    current phone boundary as a last resort. Returns (clips, dropped_count) where
-    dropped covers too-short and (optionally) noise-containing clips.
+    the widest inner gap (>= inner_sp_min_sec) of the open run, repeatedly until it
+    fits, or force-splits at the current phone boundary when the run has no usable gap
+    at all. Returns (clips, dropped_count) where dropped covers too-short and
+    (optionally) noise-containing clips.
 
     ``blocked``: audio intervals no clip may reach into (gated phrases, whose phones
     the caller has already removed) - a clip always ends before one, and its padding
@@ -344,8 +352,6 @@ def segment_phones(
     clips: list[Clip] = []
     dropped = 0
     group: list[dict] = []
-    best_gap_idx: int | None = None  # index in group AFTER which the best gap sits
-    best_gap = 0.0
 
     def flush(g: list[dict]) -> None:
         nonlocal dropped
@@ -405,37 +411,58 @@ def segment_phones(
                           durations=tuple(durations), has_noise=has_noise,
                           ph_num=tuple(groups)))
 
+    def best_gap_in(g: list[dict]) -> int | None:
+        """Index in ``g`` of the phone AFTER the widest usable inner gap (first wins)."""
+        best_idx, best = None, 0.0
+        for i in range(1, len(g)):
+            gap = g[i]["start"] - g[i - 1]["end"]
+            if gap >= cfg.inner_sp_min_sec and gap > best:
+                best_idx, best = i, gap
+        return best_idx
+
     for p in phones:
         if not group:
             group = [p]
-            best_gap_idx, best_gap = None, 0.0
             continue
         gap = p["start"] - group[-1]["end"]
         if gap >= cfg.split_gap_sec or (blocked and crosses_block(group[-1]["end"],
                                                                   p["start"])):
             flush(group)
             group = [p]
-            best_gap_idx, best_gap = None, 0.0
-            continue
-        if gap >= cfg.inner_sp_min_sec and gap > best_gap:
-            best_gap_idx, best_gap = len(group), gap
-        span = p["end"] - group[0]["start"]
-        if span > cfg.max_clip_sec:
-            if best_gap_idx is not None:
-                flush(group[:best_gap_idx])
-                group = group[best_gap_idx:] + [p]
-            else:  # no usable gap: force split before this phone
-                flush(group)
-                group = [p]
-            best_gap_idx, best_gap = None, 0.0
             continue
         group.append(p)
+        # Over length: split at the widest gap of what is open now. The remainder is
+        # searched afresh each time, so a gap that lost to a wider one earlier is
+        # still there for the next split - forgetting it forced splits mid-phrase,
+        # whose padding labels sung audio as SP.
+        while len(group) > 1 and group[-1]["end"] - group[0]["start"] > cfg.max_clip_sec:
+            idx = best_gap_in(group)
+            if idx is None:  # no usable gap: force split before the newest phone
+                idx = len(group) - 1
+            flush(group[:idx])
+            group = group[idx:]
     flush(group)
     return clips, dropped
 
 
 def _sanitize(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "unknown"
+
+
+def speaker_names(singers: list[str]) -> dict[str, str]:
+    """singer -> the speaker name its folder and trainer entry use.
+
+    Usually just ``_sanitize(singer)``. Distinct singers that sanitize alike ("anna b"
+    and "anna-b"; two names with no ASCII letters, which both read "unknown") would
+    otherwise share one folder and one spk_id - a blended timbre the voice bank then
+    measures novelty against - so each colliding name gets a short hash of the raw name.
+    Names that do not collide are left alone, so existing datasets rebuild identically.
+    """
+    base = {s: _sanitize(s) for s in singers}
+    taken = Counter(base.values())
+    return {s: (f"{name}_{hashlib.sha256(s.encode('utf-8')).hexdigest()[:6]}"
+                if taken[name] > 1 else name)
+            for s, name in base.items()}
 
 
 def _profile_of(sdir: Path) -> str | None:
@@ -452,36 +479,45 @@ def _profile_of(sdir: Path) -> str | None:
 _VARIANT_MODES = {"phrase": "phrases"}
 
 
-def _variant_suffix(data_root: Path, song_id: str, variant: str) -> str | None:
+def _analysis(data_root: Path, song_id: str) -> dict:
+    try:
+        return json.loads((song_dir(data_root, song_id) / "analysis.json")
+                          .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _variant_suffix(data_root: Path, rec: ManifestRecord, variant: str) -> str | None:
     """File suffix of a song's ``variant`` alignment: ``.<variant>`` for an ``align
     --variant`` output, ``""`` when the main alignment was itself made that way, None
-    when the song has neither."""
-    sdir = song_dir(data_root, song_id)
-    if (sdir / "align" / f"phones.{variant}.json").exists():
+    when the song has neither.
+
+    Neither counts once it is out of date: a variant flagged stale (its audio or lyrics
+    changed since, ``common.mark_variants_stale``), or a main alignment whose manifest
+    ``aligned`` flag was reset for the same reason - the files stay on disk either way.
+    """
+    sdir = song_dir(data_root, rec.id)
+    analysis = _analysis(data_root, rec.id)
+    if (sdir / "align" / f"phones.{variant}.json").exists() \
+            and not variant_is_stale(analysis, variant):
         return f".{variant}"
     mode = _VARIANT_MODES.get(variant)
-    if mode and (sdir / "align" / "phones.json").exists():
-        try:
-            data = json.loads((sdir / "analysis.json").read_text(encoding="utf-8"))
-            if data.get("align", {}).get("mode") == mode:
-                return ""
-        except (OSError, ValueError):
-            pass
+    if mode and rec.status.aligned and (sdir / "align" / "phones.json").exists() \
+            and (analysis.get("align") or {}).get("mode") == mode:
+        return ""
     return None
 
 
-def _variant_score(data_root: Path, song_id: str, variant: str) -> float | None:
+def _variant_score(data_root: Path, rec: ManifestRecord, variant: str) -> float | None:
     """align_score of the song's ``variant`` alignment (an ``align --variant`` output
     keeps it in analysis.json, since a variant never touches the manifest), or None when
-    the song has no such alignment."""
-    suffix = _variant_suffix(data_root, song_id, variant)
+    the song has no current alignment of that kind."""
+    suffix = _variant_suffix(data_root, rec, variant)
     if suffix is None:
         return None
     try:
-        data = json.loads((song_dir(data_root, song_id) / "analysis.json")
-                          .read_text(encoding="utf-8"))
-        return float(data[f"align{suffix}"]["align_score"])
-    except (OSError, KeyError, TypeError, ValueError):
+        return float(_analysis(data_root, rec.id)[f"align{suffix}"]["align_score"])
+    except (KeyError, TypeError, ValueError):
         return None
 
 
@@ -497,9 +533,14 @@ def _lyrics_agreement(data_root: Path, song_id: str) -> float | None:
 def _select(manifest: Manifest, recipe: DatasetRecipe, summary: BuildSummary,
             data_root: Path) -> list[ManifestRecord]:
     f = recipe.filters
+    # the name the card and `manifest report` print for an untagged record, so a recipe
+    # can scope on exactly what they show
+    wanted_corpora = {_normalize_corpus(c) or UNTAGGED for c in f.corpora}
+    excluded_corpora = {_normalize_corpus(c) or UNTAGGED for c in f.exclude_corpora}
     selected: list[ManifestRecord] = []
     for rec in manifest.records:
         reason = None
+        corpus = rec.meta.corpus or UNTAGGED
         if f.ids and rec.id not in f.ids:
             continue  # not even reported: an explicit whitelist is self-documenting
         if rec.meta.excluded:
@@ -513,11 +554,10 @@ def _select(manifest: Manifest, recipe: DatasetRecipe, summary: BuildSummary,
         elif f.gender and rec.meta.gender != f.gender:
             reason = "gender is null (tag it)" if rec.meta.gender is None else \
                 f"gender {rec.meta.gender!r} != {f.gender!r}"
-        elif f.corpora and rec.meta.corpus not in f.corpora:
-            reason = (f"corpus {rec.meta.corpus or '(untagged)'!r} not in "
-                      f"recipe corpora {f.corpora}")
-        elif rec.meta.corpus in f.exclude_corpora:
-            reason = f"corpus {rec.meta.corpus!r} excluded by recipe"
+        elif wanted_corpora and corpus not in wanted_corpora:
+            reason = f"corpus {corpus!r} not in recipe corpora {f.corpora}"
+        elif corpus in excluded_corpora:
+            reason = f"corpus {corpus!r} excluded by recipe"
         elif f.singers and rec.meta.singer not in f.singers:
             reason = "singer not in recipe whitelist"
         elif rec.meta.singer in f.exclude_singers:
@@ -529,12 +569,12 @@ def _select(manifest: Manifest, recipe: DatasetRecipe, summary: BuildSummary,
         elif rec.meta.processing in f.exclude_processing:
             reason = f"processing {rec.meta.processing!r} excluded by recipe"
         elif not rec.status.cleaned or not (
-                _variant_score(data_root, rec.id, recipe.alignment_variant) is not None
+                _variant_score(data_root, rec, recipe.alignment_variant) is not None
                 if recipe.alignment_variant else rec.status.aligned):
             reason = "not cleaned+aligned yet" + (
-                f" (no {recipe.alignment_variant!r} alignment)"
+                f" (no current {recipe.alignment_variant!r} alignment)"
                 if recipe.alignment_variant else "")
-        elif (score := (_variant_score(data_root, rec.id, recipe.alignment_variant)
+        elif (score := (_variant_score(data_root, rec, recipe.alignment_variant)
                         if recipe.alignment_variant else rec.quality.align_score)) is None \
                 or score < f.min_align_score:
             reason = f"align_score {score} < {f.min_align_score}"
@@ -574,7 +614,7 @@ def _cut_all(
     gate = recipe.phrase_gate
     for rec in selected:
         sdir = song_dir(data_root, rec.id)
-        suffix = (_variant_suffix(data_root, rec.id, recipe.alignment_variant) or ""
+        suffix = (_variant_suffix(data_root, rec, recipe.alignment_variant) or ""
                   if recipe.alignment_variant else "")
         phones_path = sdir / "align" / f"phones{suffix}.json"
         if not phones_path.exists():
@@ -629,7 +669,9 @@ def _dereverb_verdicts(rec: ManifestRecord, recipe: DatasetRecipe, data_root: Pa
         return None
     sdir = song_dir(data_root, rec.id)
     utts_path = sdir / "align" / f"utterances{suffix}.json"
-    if not (utts_path.exists() and (sdir / "clean" / DEREVERB_WAV).exists()):
+    # stale de-reverbed audio (the vocal was re-cleaned since) counts as missing: it
+    # would be spliced in sample for sample, at the old rate and gain
+    if not (utts_path.exists() and dereverb_audio_is_current(sdir)):
         return None
     utts = json.loads(utts_path.read_text(encoding="utf-8"))
     return load_dereverb_verdicts(utts_path.parent, utts_path.name, utts)
@@ -705,6 +747,8 @@ def build(
 
     singers = sorted({rec.meta.singer for rec in selected})
     spk_ids = {s: i for i, s in enumerate(singers)}
+    names = speaker_names(singers)
+    folder_singer: dict[str, str] = {}
     phones_used: set[str] = set()
     per_folder_rows: dict[str, list[tuple[str, str, str, str]]] = {}
     per_speaker_stats: dict[str, dict] = {
@@ -721,20 +765,26 @@ def build(
         sdir = song_dir(data_root, rec.id)
         audio, sr = sf.read(str(sdir / "clean" / "vocals.wav"), dtype="float32")
         if recipe.dereverb.enabled and rec.meta.source_quality in recipe.dereverb.scope:
-            suffix = (_variant_suffix(data_root, rec.id, recipe.alignment_variant) or ""
+            suffix = (_variant_suffix(data_root, rec, recipe.alignment_variant) or ""
                       if recipe.alignment_variant else "")
             verdicts = _dereverb_verdicts(rec, recipe, data_root, suffix)
+            derev = None
+            if verdicts is not None and any(v["keep"] for v in verdicts):
+                derev, derev_sr = sf.read(str(sdir / "clean" / DEREVERB_WAV),
+                                          dtype="float32")
+                if derev_sr != sr or len(derev) != len(audio):
+                    verdicts = None  # belt and braces: never splice mismatched audio
             if verdicts is None:
                 summary.dereverb_missing += 1
-            elif any(v["keep"] for v in verdicts):
-                derev, _ = sf.read(str(sdir / "clean" / DEREVERB_WAV), dtype="float32")
+            elif derev is not None:
                 audio = compose_dereverb(audio, derev, sr, verdicts)
                 summary.dereverb_songs += 1
                 summary.dereverb_phrases += sum(v["keep"] for v in verdicts)
         clips, dropped = cut[rec.id]
         summary.dropped_clips += dropped
 
-        folder = f"{_sanitize(rec.meta.singer)}-{rec.meta.language}"
+        folder = f"{names[rec.meta.singer]}-{rec.meta.language}"
+        folder_singer[folder] = rec.meta.singer
         wavs_dir = out_dir / folder / "wavs"
         wavs_dir.mkdir(parents=True, exist_ok=True)
         for i, clip in enumerate(clips):
@@ -759,9 +809,9 @@ def build(
         summary.clips += len(clips)
         summary.seconds += sum(c.end - c.start for c in clips)
         licenses.add(rec.meta.license_note or "(none recorded)")
-        corpora.add(rec.meta.corpus or "(untagged)")
+        corpora.add(rec.meta.corpus or UNTAGGED)
         align_scores.append(
-            _variant_score(data_root, rec.id, recipe.alignment_variant)
+            _variant_score(data_root, rec, recipe.alignment_variant)
             if recipe.alignment_variant else rec.quality.align_score)
 
     for folder, rows in per_folder_rows.items():
@@ -775,8 +825,8 @@ def build(
             writer.writerows(rows)
 
     _write_dictionary(out_dir, phones_used, recipe.filters.language)
-    _write_trainer_config(out_dir, recipe, selected, spk_ids, per_folder_rows,
-                          phones_used)
+    _write_trainer_config(out_dir, recipe, folder_singer, names, spk_ids,
+                          per_folder_rows, phones_used)
     _write_card(out_dir, recipe, summary, per_speaker_stats, spk_ids, licenses,
                 corpora, align_scores)
     return summary
@@ -794,7 +844,8 @@ def _write_dictionary(out_dir: Path, phones_used: set[str], language: str) -> No
 def _write_trainer_config(
     out_dir: Path,
     recipe: DatasetRecipe,
-    selected: list[ManifestRecord],
+    folder_singer: dict[str, str],
+    speakers: dict[str, str],
     spk_ids: dict[str, int],
     per_folder_rows: dict[str, list[tuple[str, str, str, str]]],
     phones_used: set[str],
@@ -804,15 +855,14 @@ def _write_trainer_config(
     lang = recipe.filters.language
     datasets_cfg = []
     for folder in sorted(per_folder_rows):
-        singer = next(rec.meta.singer for rec in selected
-                      if f"{_sanitize(rec.meta.singer)}-{rec.meta.language}" == folder)
-        names = [row[0] for row in per_folder_rows[folder]]
+        singer = folder_singer[folder]
+        clip_names = [row[0] for row in per_folder_rows[folder]]
         datasets_cfg.append({
             "raw_data_dir": (out_dir / folder).resolve().as_posix(),
-            "speaker": _sanitize(singer),
+            "speaker": speakers[singer],
             "spk_id": spk_ids[singer],
             "language": lang,
-            "test_prefixes": names[: recipe.test_clips_per_speaker],
+            "test_prefixes": clip_names[: recipe.test_clips_per_speaker],
         })
 
     config = {
@@ -898,7 +948,7 @@ def _write_card(
         "- dereverb: " + (
             f"{summary.dereverb_phrases} phrase(s) in {summary.dereverb_songs} song(s) "
             f"from clean/{DEREVERB_WAV}; {summary.dereverb_missing} in-scope song(s) "
-            f"without current verdicts used the original"
+            f"without current verdicts or audio used the original"
             if recipe.dereverb.enabled else "off"),
         f"- align_score range: {min(align_scores):.3f}–{max(align_scores):.3f}"
         if align_scores else "- align_score range: n/a",
@@ -932,6 +982,10 @@ def _write_card(
 # needed; the note columns only when pitch is predicted (docs/BestPractices.md).
 VARIANCE_COLUMNS = ("name", "ph_seq", "ph_dur", "ph_num")
 PITCH_COLUMNS = ("note_seq", "note_dur")
+# the audio half of the acoustic config (what _write_trainer_config takes from the
+# profile), copied whole into a variance config built on top of it
+VARIANCE_AUDIO_KEYS = ("audio_sample_rate", "audio_num_mel_bins", "hop_size", "fft_size",
+                       "win_size", "fmax", "mel_base")
 
 
 @dataclass
@@ -1052,11 +1106,10 @@ def write_variance_config(
         "num_lang": acoustic.get("num_lang", 1),
         "use_spk_id": acoustic.get("use_spk_id", True),
         "num_spk": acoustic.get("num_spk", 1),
-        # the audio contract follows the acoustic dataset it extends (D5)
-        "audio_sample_rate": acoustic.get("audio_sample_rate"),
-        "hop_size": acoustic.get("hop_size"),
-        "fft_size": acoustic.get("fft_size"),
-        "win_size": acoustic.get("win_size"),
+        # the audio contract follows the acoustic dataset it extends (D5) - all of it:
+        # `signalml train` checks it against configs/audio.yaml only when every key
+        # is present, so a partial copy silently skipped that check for variance runs
+        **{key: acoustic.get(key) for key in VARIANCE_AUDIO_KEYS},
         "predict_dur": predict_dur,
         "predict_pitch": predict_pitch,
         # the three that need breathiness/voicing/tension features stay off: they

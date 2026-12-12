@@ -27,6 +27,16 @@ def test_next_id_sequence(tmp_path):
     assert m.next_id() == "sng_0008"
 
 
+def test_next_id_never_reuses_a_left_behind_song_folder(tmp_path):
+    """A record removed by hand leaves songs/<id>/ behind: a new song must not be given
+    that id and inherit another song's transcript and stage outputs."""
+    m = Manifest(tmp_path / "manifest.jsonl")
+    m.add(_record("sng_0001"))
+    for rid in ("sng_0002", "sng_0003"):
+        (tmp_path / "songs" / rid / "lyrics").mkdir(parents=True)
+    assert m.next_id() == "sng_0004"
+
+
 def test_add_duplicate_id_raises(tmp_path):
     m = Manifest(tmp_path / "manifest.jsonl")
     m.add(_record("sng_0001"))

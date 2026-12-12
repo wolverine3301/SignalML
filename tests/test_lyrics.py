@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from signalml.manifest import Manifest, scan_directory
+from signalml.stages.common import update_analysis
 from signalml.stages.lyrics import (
     LyricsConfig,
     drop_hallucinations,
@@ -166,8 +167,11 @@ def test_scrub_rewrites_old_transcripts(tmp_path, make_wav):
     hdir = root / "songs" / human / "lyrics"
     hdir.mkdir(parents=True, exist_ok=True)
     hdir.joinpath("asr.json").write_text(json.dumps({"segments": HALLUCINATED}))
+    for rid in (keep, human):  # a phrase-variant alignment made from the old text
+        update_analysis(root / "songs" / rid, "align.phrase", {"mode": "phrases"})
 
     assert scrub(root, cfg=CFG, dry_run=True).cleaned == [keep]
+    assert not _variant(root, keep).get("stale")  # a dry run flags nothing
     s = scrub(root, cfg=CFG)
     assert (s.cleaned, s.emptied) == ([keep], [empty])
     m = Manifest.for_data_root(root)
@@ -178,4 +182,12 @@ def test_scrub_rewrites_old_transcripts(tmp_path, make_wav):
     assert "you are the one" in (root / "songs" / keep / "lyrics" / "lyrics.txt").read_text()
     analysis = json.loads((root / "songs" / keep / "analysis.json").read_text())
     assert analysis["lyrics"]["hallucinations_dropped"] == 3
+    # the variant is not under the aligned flag: it is flagged stale in its own section
+    assert _variant(root, keep)["stale"].startswith("lyrics scrubbed")
+    assert not _variant(root, human).get("stale")
     assert scrub(root, cfg=CFG).cleaned == []  # idempotent
+
+
+def _variant(root: Path, rid: str) -> dict:
+    analysis = json.loads((root / "songs" / rid / "analysis.json").read_text())
+    return analysis["align.phrase"]

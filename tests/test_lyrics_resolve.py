@@ -144,6 +144,49 @@ def test_align_reads_the_resolved_text(tmp_path, make_wav):
     assert seen["lab"].strip() == "shine"
 
 
+def test_changed_lyrics_or_transcript_make_the_resolution_stale(tmp_path, make_wav):
+    """A resolution is made from one lyrics text and one transcript. Fixed lyrics (or a
+    re-run of `lyrics --check`) must not be aligned as the old resolved text."""
+    from signalml.stages.lyrics_resolve import resolve_inputs
+
+    root, sdir = _root(tmp_path, make_wav, "shine (shine)\n")
+    (sdir / "lyrics").mkdir(parents=True)
+    asr = sdir / "lyrics" / "asr.json"
+    asr.write_text(json.dumps({"segments": _segs("shine")}), encoding="utf-8")
+    assert list(run_resolve(root).resolved) == ["sng_0001"]
+    assert run_resolve(root).skipped == ["sng_0001"]
+    rec = Manifest.for_data_root(root).get("sng_0001")
+    (root / rec.meta.lyrics_path).write_text("glow (glow)\n", encoding="utf-8")  # fixed
+
+    s = align(root, runner=lambda cmd: None, force=True)
+    assert "lyrics --resolve" in s.failed["sng_0001"]  # never the old resolved text
+    assert list(run_resolve(root).resolved) == ["sng_0001"]  # redone without --force
+    text, _ = load_resolution(sdir, resolve_inputs(root, rec))
+    assert "glow" in text and "shine" not in text
+    asr.write_text(json.dumps({"model": "other", "segments": _segs("glow")}),
+                   encoding="utf-8")
+    assert list(run_resolve(root).resolved) == ["sng_0001"]
+    assert run_resolve(root).skipped == ["sng_0001"]
+
+
+def test_resolution_without_recorded_inputs_is_taken_as_current(tmp_path, make_wav):
+    from signalml.stages.lyrics_resolve import resolve_inputs
+
+    root, sdir = _root(tmp_path, make_wav, "shine (shine)\n")
+    (sdir / "lyrics").mkdir(parents=True)
+    (sdir / "lyrics" / "asr.json").write_text(json.dumps({"segments": _segs("shine")}),
+                                              encoding="utf-8")
+    run_resolve(root)
+    meta_path = sdir / "lyrics" / "resolve.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    del meta["inputs"]  # written before inputs were recorded
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    rec = Manifest.for_data_root(root).get("sng_0001")
+    (root / rec.meta.lyrics_path).write_text("glow (glow)\n", encoding="utf-8")
+    assert run_resolve(root).skipped == ["sng_0001"]
+    assert load_resolution(sdir, resolve_inputs(root, rec))[0].strip() == "shine"
+
+
 def test_normalize_for_alignment():
     from signalml.stages.lyrics_resolve import normalize_for_alignment as n
 

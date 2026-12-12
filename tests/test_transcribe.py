@@ -146,6 +146,19 @@ class TestCommandBackend:
         assert notes[0].midi == 60.0
         assert calls[0][2].endswith("vocals.wav") and calls[0][4].endswith("notes.csv")
 
+    def test_a_previous_runs_note_file_is_not_read_as_this_ones(self, tmp_path):
+        class Done:
+            returncode = 0
+            stdout = stderr = ""
+
+        (tmp_path / "notes.csv").write_text("onset,offset,pitch\n0.1,0.9,60.0\n",
+                                            encoding="utf-8")  # left by the last run
+        cfg = TranscribeConfig(command=["sometool", "{wav}", "{out}"],
+                               output_name="notes.csv")
+        backend = CommandTranscriber(cfg, runner=lambda *a, **k: Done())  # writes nothing
+        with pytest.raises(RuntimeError, match="wrote no notes.csv"):
+            backend.transcribe(tmp_path / "x.wav", tmp_path)
+
     def test_backend_failure_carries_the_tool_output(self, tmp_path):
         class Failed:
             returncode = 1

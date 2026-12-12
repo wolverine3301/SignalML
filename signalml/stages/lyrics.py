@@ -40,7 +40,7 @@ from pydantic import BaseModel
 
 from ..config import CONFIGS_DIR
 from ..manifest import MANIFEST_NAME, Manifest, ManifestRecord, _manifest_lock
-from .common import song_dir, update_analysis
+from .common import mark_variants_stale, song_dir, update_analysis
 
 LYRICS_NAME = "lyrics.txt"
 ASR_NAME = "asr.json"
@@ -298,6 +298,10 @@ def scrub(data_root: str | Path, *, cfg: LyricsConfig | None = None,
             "scrubbed": _dt.date.today().isoformat(),
             **({"failed": f"only {stats['n_words']} words after dropping hallucinations"}
                if empty else {})})
+        # the alignments were made from the hallucinated text: the manifest's aligned
+        # flag is reset below, and variant alignments (phones.<variant>.json) are not
+        # under that flag, so they are flagged here
+        mark_variants_stale(sdir, f"lyrics scrubbed {_dt.date.today().isoformat()}")
     if dry_run or not (summary.cleaned or summary.emptied):
         return summary
     path = data_root / MANIFEST_NAME
