@@ -22,7 +22,8 @@ overfit_v1, 20k steps, resynthesis works. F0 note: RMVPE is
 not on PyPI; backends are pyin (default) / torchcrepe, with rmvpe vendored in P7.
 
 Dev loop: `python -m uv sync` · `python -m uv run pytest` · `python -m uv run ruff
-check .` — all must pass before a phase is called done.
+check .` — all must pass before a phase is called done. CI runs the same loop on Ubuntu
+and Windows for every push (`.github/workflows/dev-loop.yml`).
 
 ## Read these before changing anything
 

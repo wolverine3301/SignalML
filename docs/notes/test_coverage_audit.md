@@ -64,6 +64,8 @@ Each fix is a few lines in `signalml/cli.py` / `signalml/train/status.py`.
   Linux checkout (including cloud sessions) it fails. There is no `.gitattributes`. A
   one-line `.gitattributes` (`*.ps1 text eol=crlf`) would make the repo itself carry the
   guarantee; left alone because it changes line endings across files.
+  **Fixed 2026-12-12** on `claude/peaceful-archimedes-t3t1yo` with exactly that line: the
+  blobs stay LF and only the three `.ps1` checkouts change (`code_review_2026-12-12.md`).
 * **Forcing an upstream stage does not reset downstream flags.** `clean --force` (and
   `separate --force`) rewrite audio but leave `featurized` / `aligned` / `transcribed`
   true, so the artifacts downstream of the rewritten audio are stale and nothing reruns

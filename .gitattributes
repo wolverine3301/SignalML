@@ -1,0 +1,4 @@
+# Windows PowerShell 5.1 mis-parses here-strings in LF-only files. The blobs stay LF;
+# this makes every checkout CRLF, so the rig scripts work from a clone made anywhere
+# (tests/test_scripts.py)
+*.ps1 text eol=crlf

@@ -33,10 +33,16 @@ addressed by the protocol below.
 
 1. **Branch from `dev`.** `dev` is the integration trunk — finished work merges back into it, so the next session starts from everything done so far. `main` is the public release line and moves only by a deliberate release. Never branch from another unreviewed branch. Name it for the queue id:
    `a2-mel-contract`, not `misc-fixes`.
+   **If `dev` is not on the remote** (a cloud session sees only `origin`, and `dev` has
+   not been pushed there), branch from `origin/main` and say so in your Review-queue
+   line, so Logan knows to rebase it onto `dev`. A cloud session that is assigned a
+   branch name uses that name.
 2. **One queue item per session.** Finish it or leave it clearly half-done with a note —
    do not start a second item to fill leftover budget. Spare budget goes to depth on the
    same item (tests, edge cases, docs), not breadth.
-3. **Never push. Never merge. Never touch `main` or `dev`.** Commit on the branch and stop.
+3. **Never merge. Never touch `main` or `dev`.** Commit on the branch and stop. A local
+   session never pushes. A cloud session runs in a container that is thrown away
+   afterwards, so it pushes its own branch, and only that branch, or the work is lost.
 4. **The dev loop gates the commit:** `python -m uv sync`, `python -m uv run pytest`,
    `python -m uv run ruff check .` — all green, or the commit message says plainly what
    is failing and why.
@@ -49,7 +55,8 @@ addressed by the protocol below.
 
 ### What unattended sessions may NOT do
 
-- Download corpora, run GPU work, or anything needing the 5090 rig or `DATA_ROOT` audio.
+- Download corpora, run GPU work, or anything needing the rig (the borrowed RTX 4090) or
+  `DATA_ROOT` audio.
 - Resolve a 🔴 decision point in `DECISION_POINTS.md`. Sessions may *prepare* a decision
   (lay out options, verify maintenance state of a dependency, write the memo) — Logan makes
   the call.
@@ -65,10 +72,16 @@ Newest last. One line each: what it is, whether it's critical path, and the verd
 | Branch | Tier | What | Needs |
 |---|---|---|---|
 | `emotion-corpora-survey` | C (D10) | EARS + CREMA-D adapters, emotion contract, labeller calibration, 4,847 lines | Low urgency, and deliberately **left out of `main`** on rig day 2026-09-20. Rebase onto `main` when it is wanted |
-| `dereverb-preprocess` | data quality (asked for in an interactive session, 2026-10-09) | **NEW OPTIONAL STAGE S4b + NEW OPTIONAL RECIPE FIELD `dereverb` (default off; manifest schema unchanged).** `signalml dereverb`: BS-RoFormer de-reverb of separated vocals (model code vendored in `third_party/msst_roformer`, `restore` extra), per-phrase keep/revert verdicts, dataset composes original + de-reverbed per phrase, and the HNR gate reads the audio actually used. `scripts/dereverb_eval.py` measures whether it's worth it | Stacked on `phrase-quality-gate` (it builds on that branch's quality gate). Verdict: run it before the v5 build? The eval numbers are in the private notes |
-| `public-singing-datasets` (from `multitrack-import`) | A (data) | 2026-10-09 one-off: public singing sets downloaded + adapters — `import-ravdess`, `import-vocadito`, `import-m4singer`, `import-gtsinger --language/--genders M` (native-phone fallback), shared `ingest/acapella.py`, draft `dataset.full_v5.yaml`; survey in `notes/candidate_corpora.md` | Go-ahead for the live-manifest imports (commands in the private run notes); language call on the non-English sets; gated sets need Logan's own request |
+| `claude/peaceful-archimedes-t3t1yo` (from `origin/main`: `dev` is not on the remote) | review + workflow (asked for in an interactive session, 2026-12-12) | **NEW `analysis.json` FIELDS `align.<variant>.stale` AND `dereverb.clean_fingerprint`; NEW `inputs` IN `lyrics/resolve.json`. ALIGN NOW FAILS A SONG WHOSE RESOLVED LYRICS ARE STALE (re-run `lyrics --resolve`). MASKING HELPERS REQUIRE `rng`; `mels_from_chunks` REQUIRES `sr`. Manifest schema, `configs/audio.yaml` and the render key unchanged.** A code review of `signalml/`: 20 verified bugs fixed, each with a regression test that fails on the old code (artifacts outliving the audio or lyrics they were made from, dataset segmentation / corpus filter / speaker-folder collisions, ship path checks, `.ds` slurs, numerics); plus `.gitattributes` for `*.ps1`, CI (`.github/workflows/dev-loop.yml`), and this protocol's `dev`-vs-cloud gap | Review the two fix commits. Rebuilt datasets can differ for songs with a run of phones longer than `max_clip_sec` (segmentation fix). Six findings left for a verdict, and two checked non-bugs: `docs/notes/code_review_2026-12-12.md` |
 
-**Merged 2026-11-20** (branch audit — the start of the `dev` trunk): `b4-contract-tests` (B4 contract/idempotency tests + two CLI crash fixes; its open questions — `.gitattributes` for `*.ps1`, whether `--force` resets downstream `status.*` — still stand), `a6-perf-timing` (A6 first slice), `manifest-keep-unknown`.
+**Already in `main`** (found by the 2026-12-12 review, which took their rows out of the
+table above): `dereverb-preprocess` (70f256d), with the `phrase-quality-gate` branch it
+was stacked on (ec37206), and `public-singing-datasets` (fd4ee45), all through the
+`v5-rig` merge. Whether the verdicts their rows asked for were all given (dereverb before
+the v5 build; the language call on the non-English sets; the gated sets) is not recorded
+here.
+
+**Merged 2026-11-20** (branch audit — the start of the `dev` trunk): `b4-contract-tests` (B4 contract/idempotency tests + two CLI crash fixes; of its open questions, `.gitattributes` for `*.ps1` is answered on `claude/peaceful-archimedes-t3t1yo`, and whether `--force` resets downstream `status.*` still stands), `a6-perf-timing` (A6 first slice), `manifest-keep-unknown`.
 
 **Merged to `main` 2026-09-20** (rig day — Logan's call to land everything but the
 emotion branch): `rig-prep` (P7.3 `signalml train` wrapper, preflight, run records,
@@ -174,7 +187,7 @@ tone and delivery in TTS. It cannot be evaluated until the singing model exists.
 
 | Item | Blocked on |
 |---|---|
-| P7 training (acoustic / variance / vocoder) | 5090 rig |
+| P7 training (acoustic / variance / vocoder) | the rig (RTX 4090) |
 | P5 corpus runs, MFA install, SOFA eval | rig + dataset |
 | D1 note-transcription bake-off | 5–10 real separated vocals on the rig |
 | Corpus onboarding (`manifest scan` over real folders) | dataset on the rig |

@@ -12,9 +12,10 @@ Work an item from the agent queue without being told which one.
    an argument ($ARGUMENTS), treat it as the item id or a topic and pick that instead —
    but say so if it is not the top priority, then do it anyway; their call overrides the
    queue.
-4. Follow the Session protocol in that file exactly: branch from `main`, one item, never
-   push, never merge, dev loop green before commit, update the Review queue in the same
-   commit.
+4. Follow the Session protocol in that file exactly - where to branch from, one item,
+   when (if ever) to push, never merge, dev loop green before commit, update the Review
+   queue in the same commit. It is the one place those rules live: this command used to
+   restate them, and the copy drifted (it said `main` after the protocol moved to `dev`).
 5. End with a short digest in chat: what you did, what is on the branch, what needs a
    human verdict, and what you deliberately did not do.
 

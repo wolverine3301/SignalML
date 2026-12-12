@@ -6,7 +6,10 @@ voices. Design docs live in `docs/` (start with `docs/ARCHITECTURE.md`); decisio
 their history in `OPEN_QUESTIONS.md`; execution plan in `docs/MIGRATION_PLAN.md`.
 
 **Status:** Migration P0–P6 done (packaging, manifest/acquire, separation, cleaning,
-features, alignment, score format); next: P7 (training + own vocoder).
+features, alignment, score format). P7 is under way: `signalml train` (P7.3) is in, and
+the first acoustic run (`overfit_v1`, 2026-09-20) resynthesizes end to end. Still open:
+note labels for the variance model (D1) and the in-house vocoder (P7.4), so every render
+is still NC-licensed. `CLAUDE.md` carries the current state.
 
 ## Setup (Windows-first)
 
@@ -17,6 +20,9 @@ python -m uv run pytest           # run the test suite
 python -m uv run ruff check .     # lint
 python -m uv run signalml --help  # stage CLI (stages arrive per migration phase)
 ```
+
+CI runs the same sync / pytest / ruff on Ubuntu and Windows for every push, and parses
+`scripts/*.ps1` with Windows PowerShell 5.1 (`.github/workflows/dev-loop.yml`).
 
 Audio parameters come from `configs/audio.yaml` profiles (`dev` 22.05 kHz for fast
 testing, `prod` 44.1 kHz for real training) — select with `SIGNALML_AUDIO_PROFILE` or a
@@ -177,7 +183,8 @@ trainer puts them: `third_party/DiffSinger/checkpoints/<exp>/`.
 Recipes: `configs/dataset.overfit.yaml` is the P7.5 sanity run (three singers, trained
 until it resings a training snippet); `configs/dataset.full_v2.yaml` is the first real
 multi-singer run (a floor of 5 clipped minutes per speaker). A recipe's `trainer_opts`
-sizes batches for the box — defaults fit 8 GB, the rig recipes are set for the 5090.
+sizes batches for the box — defaults fit 8 GB; the rig recipes are sized on the rig's
+24 GB RTX 4090 (measurements in each recipe's comments).
 `train vocoder` still names its blocker (P7.4: openvpi/SingingVocoders is not
 vendored) instead of pretending.
 
